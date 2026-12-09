@@ -1,4 +1,3 @@
-import { PricingPlanId } from "@/lib/pricing.constants";
 import { createSupabaseBrowserClient } from "@/lib/supabase";
 import { useUser } from "@/utils/supabase/browser";
 import { useQuery } from "@tanstack/react-query";
@@ -14,35 +13,36 @@ const SUBSCRIPTION_KEYS = ["subscription"];
  * - status: The user's subscription status.
  * - isValidSubscription: Whether the user's subscription is valid (active, trialing, or past due).
  */
-export function useSubscriptionQuery() {
+export function useSubscriptionQuery({ waitForPro = false } = {}) {
   const sb = createSupabaseBrowserClient();
   const user = useUser();
 
   return useQuery({
-    queryKey: SUBSCRIPTION_KEYS,
+    queryKey: [...SUBSCRIPTION_KEYS, user?.id],
     enabled: !!user,
+    refetchInterval: (query) =>
+      waitForPro && query.state.data?.plan !== "pro" ? 3000 : false,
     queryFn: async () => {
       const { data } = await sb
         .from("subscriptions")
-        .select("subscription")
+        .select("plan, status, subscription")
         .eq("user_id", user?.id || "")
         .limit(1)
         .throwOnError();
 
-      const res = data?.[0]?.subscription as unknown as Stripe.Subscription;
-
-      const plan = (res?.metadata?.plan_id as PricingPlanId) || "free";
-      const interval = res?.items?.data[0]?.plan?.interval as
-        | Stripe.Plan.Interval
+      const row = data?.[0];
+      const res = row?.subscription as unknown as
+        | Stripe.Subscription
         | undefined;
-      const status = res?.status;
-
-      const validSubscriptionStatus = ["active", "trialing", "past_due"];
-      const isValidSubscription =
-        status && validSubscriptionStatus.includes(status);
+      const status = row?.status;
+      const isValidSubscription = ["active", "trialing", "past_due"].includes(
+        status ?? ""
+      );
+      const plan = isValidSubscription && row?.plan === "pro" ? "pro" : "free";
+      const interval = res?.items?.data[0]?.plan?.interval;
 
       return {
-        plan,
+        plan: plan as "pro" | "free",
         interval,
         status,
         isValidSubscription,

@@ -153,7 +153,7 @@ const AccountPage = () => {
   const isSuccess = router.query.success === "true";
   const isEmailUpdated = router.query.email_updated === "true";
 
-  const activeSubscriptions = ["free", "trialing", "active", "incomplete"];
+  const activeSubscriptions = ["trialing", "active", "past_due", "incomplete"];
 
   async function onManageSubscriptionClick() {
     setLoading(true);
@@ -185,7 +185,7 @@ const AccountPage = () => {
     }
   }
 
-  const subscription = useSubscriptionQuery();
+  const subscription = useSubscriptionQuery({ waitForPro: isSuccess });
 
   const isActiveSubscription = activeSubscriptions.includes(
     subscription.data?.status || ""
@@ -206,11 +206,18 @@ const AccountPage = () => {
   };
 
   useEffect(() => {
-    if (isSuccess) {
-      toast.success("Subscription updated successfully");
-      router.replace("/account", undefined, { shallow: true });
+    if (!isSuccess || !user) return;
+    if (subscription.data?.plan === "pro") {
+      toast.success("Your Pro plan is ready");
+      void router.replace("/account", undefined, { shallow: true });
+      return;
     }
-  }, [isSuccess, router]);
+    const timer = window.setTimeout(() => {
+      toast.info("Your upgrade is still processing. Refresh your account in a moment.");
+      void router.replace("/account", undefined, { shallow: true });
+    }, 60_000);
+    return () => window.clearTimeout(timer);
+  }, [isSuccess, user, subscription.data?.plan, router]);
 
   useEffect(() => {
     if (isEmailUpdated) {
@@ -397,7 +404,7 @@ const AccountPage = () => {
                     )}
                   />
                 )}
-                {subscription.data?.subscription.trial_end &&
+                {subscription.data?.subscription?.trial_end &&
                   subscription.data?.status === "trialing" && (
                     <AccountListItem
                       label="Trial ends at"
@@ -442,9 +449,10 @@ const AccountPage = () => {
         )}
       </Section>
 
-      {subscription.data?.status !== "active" &&
-        subscription.data?.status !== "trialing" &&
-        subscription.data?.status !== "incomplete" && (
+      {isSuccess && subscription.data?.plan !== "pro" && (
+        <p role="status" className="p-4 text-sm">Confirming your Pro upgrade…</p>
+      )}
+      {!isSuccess && !isActiveSubscription && (
           <section className="my-4 px-4 py-8">
             <SubscribeSection />
           </section>

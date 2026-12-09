@@ -64,7 +64,6 @@ import { API } from "app/utils/api-client";
 import { useAuthors } from "@/queries/authors";
 import { Skeleton } from "../ui/skeleton";
 import { CreateAuthorDialog } from "@/pages/blogs/[blogId]/authors";
-import { useSubscriptionQuery } from "@/queries/subscription";
 import Head from "next/head";
 import { PostMetadataEditor } from "../post-metadata-editor";
 import {
@@ -172,10 +171,6 @@ export const ZendoEditor = (props: Props) => {
 
   const blogQuery = useBlogQuery(blogId);
 
-  // Get subscription status
-  const subscription = useSubscriptionQuery();
-  const isProPlan = subscription.data?.plan === "pro";
-
   const title = watch("title");
   const slug = watch("slug");
 
@@ -282,7 +277,7 @@ export const ZendoEditor = (props: Props) => {
       editorProps: {
         editable: () => !props.readOnly || false,
         handlePaste: (view, event) =>
-          handleImagePaste(view, event, uploadImage, blogId, isProPlan),
+          handleImagePaste(view, event, uploadImage, blogId),
         handleDOMEvents: {
           keydown: (view, event) => {
             // if slash command is open, don't handle keydown events

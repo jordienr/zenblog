@@ -2,6 +2,7 @@ import { NextApiHandler } from "next";
 import { createStripeClient } from "@/lib/server/stripe";
 import getRawBody from "raw-body";
 import Stripe from "stripe";
+import type { Json } from "@/types/supabase";
 import { createAdminClient } from "@/lib/server/supabase/admin";
 import { axiom, AXIOM_DATASETS } from "lib/axiom";
 
@@ -24,45 +25,62 @@ async function upsertSubscription(event: Stripe.Event) {
     return;
   }
 
-  const subscription = event.data.object as Stripe.Subscription;
-  const cusId = subscription.customer;
-
-  if (typeof cusId !== "string" || !cusId) {
-    console.error("Invalid customer id");
-    throw new Error("Invalid customer id");
-  }
-
-  const customer = await stripe.customers.retrieve(cusId);
-
+  const eventSubscription = event.data.object as Stripe.Subscription;
+  const customerId = eventSubscription.customer;
+  if (typeof customerId !== "string")
+    throw new Error("Missing Stripe customer");
+  const customer = await stripe.customers.retrieve(customerId);
   const userId = customer.deleted ? null : customer.metadata.userId;
+  if (!userId) throw new Error("Missing Zenblog user for Stripe customer");
 
-  if (!userId) {
-    console.error("Invalid user id");
-    throw new Error("Invalid user id");
+  const table = supabase.from("subscriptions");
+  const { data: current } = await table
+    .select(
+      "stripe_subscription_id, status, plan, created:subscription->>created"
+    )
+    .eq("user_id", userId)
+    .maybeSingle()
+    .throwOnError();
+
+  const sameSubscription =
+    current?.stripe_subscription_id === eventSubscription.id;
+  if (
+    current &&
+    !sameSubscription &&
+    Number(current.created) > eventSubscription.created
+  ) {
+    return; // A delayed event for an older subscription.
   }
-
-  const isCancelled = subscription.status === "canceled";
-
-  const plan = isCancelled ? null : subscription.metadata.plan_id;
-
-  const res = await supabase.from("subscriptions").upsert(
-    {
-      stripe_subscription_id: subscription.id,
-      user_id: userId,
-      status: subscription.status,
-      plan,
-      subscription: subscription as any,
-    },
-    {
-      onConflict: "user_id",
-    }
+  // Stripe can retry after a more recent change, including cancellation.
+  const subscription = await stripe.subscriptions.retrieve(
+    eventSubscription.id
   );
+  const plan =
+    subscription.metadata.plan_id || (sameSubscription ? current?.plan : null);
+  const row = {
+    user_id: userId,
+    stripe_subscription_id: subscription.id,
+    status: subscription.status,
+    plan: subscription.status === "canceled" ? null : plan ?? null,
+    subscription: subscription as unknown as Json,
+  };
 
-  console.log("error: ", res.error);
-  console.log("data: ", res.data);
+  if (current) {
+    // A concurrent plan change should trigger a retry with a fresh read.
+    await table
+      .update(row)
+      .eq("user_id", userId)
+      .eq("stripe_subscription_id", current.stripe_subscription_id)
+      .eq("status", current.status)
+      .select("user_id")
+      .single()
+      .throwOnError();
+  } else {
+    await table.insert(row).throwOnError();
+  }
   axiom.ingest(AXIOM_DATASETS.stripe, {
     message: "Stripe subscription upserted",
-    payload: { event, res },
+    payload: { eventId: event.id, subscriptionId: subscription.id },
   });
 }
 
@@ -74,7 +92,7 @@ export const config = {
 const handler: NextApiHandler = async (req, res) => {
   try {
     if (req.method !== "POST") {
-      res.status(405).send("Method not allowed");
+      return res.status(405).send("Method not allowed");
     }
     const signature = req.headers["stripe-signature"];
     const whSecret = process.env.STRIPE_WEBHOOK_SECRET;

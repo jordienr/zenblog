@@ -6,7 +6,6 @@ import { formatBytes } from "@/lib/utils";
 const uploadKey = new PluginKey("upload-image");
 
 // Define size constants
-const MAX_FREE_SIZE_BYTES = 5 * 1024 * 1024; // 5MB
 const MAX_IMAGE_WARNING_SIZE_BYTES = 2 * 1024 * 1024; // 2MB Warning threshold
 const MAX_VIDEO_WARNING_SIZE_BYTES = 5 * 1024 * 1024; // 5MB Video warning threshold
 
@@ -98,8 +97,7 @@ export const handleImagePaste = (
   view: EditorView,
   event: ClipboardEvent,
   uploadFn: UploadFn,
-  blogId: string,
-  isProPlan: boolean
+  blogId: string
 ) => {
   if (event.clipboardData?.files.length) {
     event.preventDefault();
@@ -132,16 +130,6 @@ export const handleImagePaste = (
           return false; // Stop processing
         }
       }
-
-      // 3. Free Plan Limit (> 5MB)
-      if (!isProPlan && file.size > MAX_FREE_SIZE_BYTES) {
-        toast.error(
-          `File size (${fileSizeFormatted}) exceeds 5MB limit for free plan. Upgrade to Pro for larger uploads.`
-        );
-        return false; // Stop processing
-      }
-
-      // --- Checks Passed - Proceed with Upload ---
 
       const tr = view.state.tr;
       if (!tr.selection.empty) tr.deleteSelection();
@@ -203,8 +191,7 @@ export const handleImageDrop = (
   event: DragEvent,
   moved: boolean,
   uploadFn: UploadFn,
-  blogId: string,
-  isProPlan: boolean
+  blogId: string
 ) => {
   if (!moved && event.dataTransfer?.files.length) {
     event.preventDefault();
@@ -240,16 +227,6 @@ export const handleImageDrop = (
           return false; // Stop processing
         }
       }
-
-      // 3. Free Plan Limit (> 5MB)
-      if (!isProPlan && file.size > MAX_FREE_SIZE_BYTES) {
-        toast.error(
-          `File size (${fileSizeFormatted}) exceeds 5MB limit for free plan. Upgrade to Pro for larger uploads.`
-        );
-        return false; // Stop processing
-      }
-
-      // --- Checks Passed - Proceed with Upload ---
 
       const tr = view.state.tr;
       if (!tr.selection.empty) tr.deleteSelection();

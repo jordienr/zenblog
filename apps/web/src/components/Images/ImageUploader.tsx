@@ -8,7 +8,6 @@ import { Input } from "../ui/input";
 import { cn, formatBytes } from "@/lib/utils";
 import { API } from "app/utils/api-client";
 import { toast } from "sonner";
-import { useSubscriptionQuery } from "@/queries/subscription";
 
 type Props = {
   blogId: string;
@@ -16,7 +15,6 @@ type Props = {
   className?: string;
 };
 
-const MAX_FREE_SIZE_BYTES = 5 * 1024 * 1024; // 5MB Hard limit for free plan
 const MAX_IMAGE_WARNING_SIZE_BYTES = 2 * 1024 * 1024; // 2MB Image warning threshold
 const MAX_VIDEO_WARNING_SIZE_BYTES = 5 * 1024 * 1024; // 5MB Video warning threshold
 
@@ -31,12 +29,6 @@ export const ImageUploader = ({
   const [loading, setLoading] = useState(false);
   const [editableFileName, setEditableFileName] = useState<string>("");
   const queryClient = useQueryClient();
-  const subscription = useSubscriptionQuery();
-
-  console.log("subscription", subscription);
-
-  const isProPlan = subscription.data?.plan === "pro";
-  const uploadsDisabled = subscription.isLoading;
 
   useEffect(() => {
     // on mount, listen for paste events
@@ -117,15 +109,7 @@ export const ImageUploader = ({
     e.preventDefault();
     setLoading(true);
 
-    if (!image || uploadsDisabled) {
-      setLoading(false);
-      return;
-    }
-
-    if (!isProPlan && image.size > MAX_FREE_SIZE_BYTES) {
-      toast.error(
-        `File size exceeds 5MB limit for free plan. Upgrade to Pro for larger uploads.`
-      );
+    if (!image) {
       setLoading(false);
       return;
     }
@@ -254,17 +238,6 @@ export const ImageUploader = ({
       }
       // --- End Video Size Warning ---
 
-      // --- Free Plan Limit Check (> 5MB) ---
-      // This check remains the same and applies to ALL file types
-      if (!isProPlan && imageFile.size > MAX_FREE_SIZE_BYTES) {
-        toast.error(
-          `File size (${fileSizeFormatted}) exceeds 5MB limit for free plan. Upgrade to Pro for larger uploads.`
-        );
-        e.target.value = "";
-        return;
-      }
-      // --- End Free Plan Limit Check ---
-
       setImage(imageFile);
       setEditableFileName(imageFile.name.replace(/\.[^/.]+$/, ""));
       const imageInfo = await getImageInfo(imageFile);
@@ -328,12 +301,8 @@ export const ImageUploader = ({
                 e.stopPropagation();
                 document.getElementById("file")?.click();
               }}
-              className={cn(
-                "flex h-32 w-full flex-col items-center justify-center rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 p-2 text-center font-medium",
-                uploadsDisabled && "cursor-not-allowed opacity-50"
-              )}
+              className="flex h-32 w-full flex-col items-center justify-center rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 p-2 text-center font-medium"
               onDragOver={(e) => {
-                if (uploadsDisabled) return;
                 e.preventDefault();
                 e.currentTarget.classList.add("border-orange-500");
               }}
@@ -341,56 +310,8 @@ export const ImageUploader = ({
                 e.currentTarget.classList.remove("border-orange-500");
               }}
               onDrop={(e) => {
-                if (uploadsDisabled) return;
                 e.preventDefault();
                 e.currentTarget.classList.remove("border-orange-500");
-
-                if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-                  const droppedFile = e.dataTransfer.files[0];
-                  const droppedFileSizeFormatted = formatBytes(
-                    droppedFile.size
-                  );
-                  const isDroppedVideo = droppedFile.type.startsWith("video/");
-                  const isDroppedImage = droppedFile.type.startsWith("image/");
-
-                  // --- Add Image Size Warning on Drop (> 2MB) ---
-                  if (
-                    isDroppedImage &&
-                    droppedFile.size > MAX_IMAGE_WARNING_SIZE_BYTES
-                  ) {
-                    const proceed = window.confirm(
-                      `This image is larger than 2MB (${droppedFileSizeFormatted}). Large images can impact performance. Consider compressing it before uploading.\n\nDo you want to proceed anyway?`
-                    );
-                    if (!proceed) {
-                      return; // Stop processing the drop
-                    }
-                  }
-                  // --- End Image Size Warning on Drop ---
-
-                  // --- Add Video Size Warning on Drop (> 5MB) ---
-                  if (
-                    isDroppedVideo &&
-                    droppedFile.size > MAX_VIDEO_WARNING_SIZE_BYTES
-                  ) {
-                    const proceed = window.confirm(
-                      `This video is larger than 5MB (${droppedFileSizeFormatted}). Uploading large videos can take time.\n\nDo you want to proceed anyway?`
-                    );
-                    if (!proceed) {
-                      return; // Stop processing the drop
-                    }
-                  }
-                  // --- End Video Size Warning on Drop ---
-
-                  // --- Free Plan Limit Check on Drop (> 5MB) ---
-                  // This check remains the same and applies to ALL file types
-                  if (!isProPlan && droppedFile.size > MAX_FREE_SIZE_BYTES) {
-                    toast.error(
-                      `File size (${droppedFileSizeFormatted}) exceeds 5MB limit for free plan. Upgrade to Pro for larger uploads.`
-                    );
-                    return;
-                  }
-                  // --- End Free Plan Limit Check ---
-                }
 
                 uploadToClient({
                   target: { files: e.dataTransfer.files },
@@ -407,7 +328,6 @@ export const ImageUploader = ({
               name="file"
               onChange={uploadToClient}
               multiple
-              disabled={uploadsDisabled}
             />
           </div>
         )}
@@ -428,14 +348,14 @@ export const ImageUploader = ({
                   setCreateObjectURL(null);
                   setImageInfo(null);
                 }}
-                disabled={loading || uploadsDisabled}
+                disabled={loading}
               >
                 Remove
               </Button>
               <Button
                 variant="default"
                 type="submit"
-                disabled={loading || uploadsDisabled}
+                disabled={loading}
               >
                 {loading ? (
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
