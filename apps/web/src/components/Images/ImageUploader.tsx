@@ -1,5 +1,6 @@
 /* eslint-disable @next/next/no-img-element */
 /* eslint-disable jsx-a11y/alt-text */
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Button } from "../ui/button";
 import { ImageIcon, Loader2 } from "lucide-react";
@@ -29,6 +30,7 @@ export const ImageUploader = ({
   const [imageInfo, setImageInfo] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [editableFileName, setEditableFileName] = useState<string>("");
+  const queryClient = useQueryClient();
   const subscription = useSubscriptionQuery();
 
   console.log("subscription", subscription);
@@ -214,8 +216,9 @@ export const ImageUploader = ({
       onSuccessfulUpload && onSuccessfulUpload();
     } catch (error) {
       console.error(error);
-      toast.error("Error uploading image");
+      toast.error(error instanceof Error ? error.message : "Error uploading image");
     } finally {
+      void queryClient.invalidateQueries({ queryKey: ["media-storage"] });
       setLoading(false);
     }
   }

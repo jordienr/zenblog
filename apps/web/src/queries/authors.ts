@@ -54,9 +54,18 @@ export function useCreateAuthor() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (author: CreateAuthorInput) => await createAuthor(author),
+    mutationFn: async (author: CreateAuthorInput) => {
+      const res = await createAuthor(author);
+      if (!res.ok) {
+        const body = (await res.json()) as { error?: string };
+        throw new Error(body.error || res.statusText);
+      }
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: keys.authors });
+      queryClient.invalidateQueries({ queryKey: ["media-storage"] });
+      queryClient.invalidateQueries({ queryKey: ["media"] });
     },
   });
 }
@@ -108,12 +117,15 @@ export function useUpdateAuthorMutation() {
       );
 
       if (!res.ok) {
-        throw new Error(res.statusText);
+        const body = (await res.json()) as { error?: string };
+        throw new Error(body.error || res.statusText);
       }
 
       return res;
     },
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["media-storage"] });
+      queryClient.invalidateQueries({ queryKey: ["media"] });
       queryClient.invalidateQueries({
         queryKey: keys.authors,
       });

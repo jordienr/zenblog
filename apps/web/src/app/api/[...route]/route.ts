@@ -20,12 +20,24 @@ import {
 } from "@/lib/pricing.constants";
 import { getCheckoutPricing, getPricingCatalog } from "@/lib/server/pricing";
 import sharp from "sharp";
+import { HTTPException } from "hono/http-exception";
 import {
-  S3Client,
-  PutObjectCommand,
-  DeleteObjectCommand,
-} from "@aws-sdk/client-s3";
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+  confirmMediaUpload,
+  deleteMediaFiles,
+  getMediaUsage,
+  signMediaUpload,
+  storeMediaFile,
+} from "@/lib/server/media-storage";
+
+function mediaError(c: Context, error: unknown) {
+  if (error instanceof HTTPException)
+    return c.json({ error: error.message }, error.status);
+  console.error("Media request failed", error);
+  return c.json(
+    { error: "Could not access media storage. Please try again." },
+    500
+  );
+}
 
 const UnauthorizedError = (c: Context) => {
   return c.json({ message: "Unauthorized" }, { status: 401 });
@@ -83,17 +95,6 @@ const getBlogOwnership = async (blogId: string, userId: string) => {
   }
 
   return data.user_id === userId;
-};
-
-const createR2Client = () => {
-  return new S3Client({
-    region: "auto",
-    endpoint: `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-    credentials: {
-      accessKeyId: process.env.R2_ACCESS_KEY_ID!,
-      secretAccessKey: process.env.R2_SECRET_ACCESS_KEY!,
-    },
-  });
 };
 
 const api = new Hono()
@@ -244,136 +245,46 @@ const api = new Hono()
       return c.json(res);
     }
   )
+  .get("/media/storage", async (c) => {
+    const { user } = await getUser();
+    if (!user) return c.json({ error: "Unauthorized" }, 401);
+    c.header("Cache-Control", "private, no-store");
+    try {
+      return c.json(await getMediaUsage(user.id), 200);
+    } catch (error) {
+      return mediaError(c, error);
+    }
+  })
   .get(
     "/blogs/:blog_id/media/upload-url",
     zValidator(
       "query",
       z.object({
-        original_file_name: z.string(),
-        size_in_bytes: z.coerce.number(),
-        content_type: z.string(),
+        original_file_name: z.string().min(1),
+        size_in_bytes: z.coerce.number().int().positive().safe(),
+        content_type: z.string().min(1),
       })
     ),
     async (c) => {
-      const MAX_FREE_SIZE_BYTES = 5 * 1024 * 1024; // 5MB - Define limit on backend
-      const blogId = c.req.param("blog_id");
+      const blog = c.req.param("blog_id");
       const { user } = await getUser();
-      const { original_file_name, size_in_bytes, content_type } = c.req.query();
-
-      if (!user || !user.id) {
-        return c.json({ error: "Unauthorized" }, { status: 401 });
-      }
-
-      if (!original_file_name || !size_in_bytes || !content_type) {
-        return c.json({ error: "Missing parameters" }, { status: 400 });
-      }
-
-      const isOwner = await getBlogOwnership(blogId, user.id);
-
-      if (!isOwner) {
-        return c.json({ error: "Unauthorized" }, { status: 401 });
-      }
-
-      // Fetch user's subscription plan
-      const supabase = await createClient();
-      const { data: subscriptionData, error: subError } = await supabase
-        .from("subscriptions")
-        .select("plan, status")
-        .eq("user_id", user.id)
-        .in("status", ["active", "trialing", "past_due"]) // Check for valid statuses
-        .maybeSingle(); // Use maybeSingle as user might not have a subscription row
-
-      if (subError) {
-        console.error(
-          "🔴 Error fetching subscription for size check:",
-          subError
-        );
-        // Fail safe - potentially deny or allow based on policy?
-        // For now, let's return an internal error.
-        return c.json(
-          { error: "Could not verify subscription status" },
-          { status: 500 }
-        );
-      }
-
-      // Use 'plan' from subscription data
-      const userPlan = subscriptionData?.plan || "free";
-      const isProPlan = userPlan === "pro"; // Replace 'pro' if needed
-
-      // Ensure size_in_bytes is treated as number for comparison
-      if (!isProPlan && Number(size_in_bytes) > MAX_FREE_SIZE_BYTES) {
-        console.log(
-          `🚫 User ${user.id} on plan '${userPlan}' exceeded size limit: ${size_in_bytes} > ${MAX_FREE_SIZE_BYTES}`
-        );
-        return c.json(
-          // Ensure size_in_bytes is treated as number for calculation
-          {
-            error: `File size (${(
-              Number(size_in_bytes) /
-              (1024 * 1024)
-            ).toFixed(
-              1
-            )}MB) exceeds 5MB limit for your current plan. Upgrade to Pro for larger uploads.`,
-          },
-          { status: 400 } // Use 400 Bad Request or 413 Payload Too Large
-        );
-      }
-
-      const fileExtension = original_file_name.split(".").pop() || "";
-      const baseName = original_file_name
-        .replace(/\.[^/.]+$/, "") // Remove extension
-        .toLowerCase()
-        .replace(/[^a-z0-9]/g, "-") // Replace non-alphanumeric with hyphens
-        .replace(/-+/g, "-") // Replace multiple hyphens with single
-        .replace(/^-|-$/g, ""); // Remove leading/trailing hyphens
-      const timestamp = Date.now().toString().slice(-6);
-      const uniqueFilename = `${baseName}-${timestamp}${
-        fileExtension ? "." + fileExtension : ""
-      }`;
-
-      const { error: dbError } = await supabase.from("blog_images").insert({
-        blog_id: blogId,
-        file_name: uniqueFilename,
-        size_in_bytes: Number(size_in_bytes),
-        content_type: content_type,
-        upload_status: "pending",
-        is_video: content_type.startsWith("video/"),
-      });
-
-      if (dbError) {
-        console.error("🔴 dbError inserting pending record:", dbError);
-        return c.json(
-          { error: "Error storing file metadata" },
-          { status: 500 }
-        );
-      }
-
-      const r2 = createR2Client();
-      const command = new PutObjectCommand({
-        Bucket: process.env.R2_IMAGES_BUCKET_NAME,
-        Key: uniqueFilename,
-        ContentType: content_type,
-        Metadata: {
-          "original-filename": original_file_name,
-          "user-id": user.id,
-        },
-      });
-
+      if (!user || !(await getBlogOwnership(blog, user.id)))
+        return c.json({ error: "Unauthorized" }, 401);
+      const file = c.req.valid("query");
+      c.header("Cache-Control", "private, no-store");
       try {
-        const signedUrl = await getSignedUrl(r2, command, {
-          expiresIn: 60 * 15,
-        });
-        return c.json({ signedUrl, uniqueFilename }, { status: 200 });
-      } catch (signError) {
-        console.error("🔴 Error generating signed URL:", signError);
-        await supabase
-          .from("blog_images")
-          .delete()
-          .match({ blog_id: blogId, file_name: uniqueFilename });
         return c.json(
-          { error: "Error generating upload URL" },
-          { status: 500 }
+          await signMediaUpload(
+            user.id,
+            blog,
+            file.original_file_name,
+            file.content_type,
+            file.size_in_bytes
+          ),
+          200
         );
+      } catch (error) {
+        return mediaError(c, error);
       }
     }
   )
@@ -453,99 +364,16 @@ const api = new Hono()
           fileExtension = convertToWebp ? "webp" : "jpg";
         }
 
-        // Upload to R2
-        const r2 = createR2Client();
-        const timestamp = Date.now().toString().slice(-6); // Last 6 digits of timestamp
-        const baseName = providedName
-          ? providedName
-              .toLowerCase()
-              .replace(/[^a-z0-9]/g, "-") // Replace non-alphanumeric with hyphens
-              .replace(/-+/g, "-") // Replace multiple hyphens with single
-              .replace(/^-|-$/g, "") // Remove leading/trailing hyphens
-          : isVideo
-          ? "video"
-          : "image";
-
-        const fileName = `${baseName}-${timestamp}.${fileExtension}`;
-
-        try {
-          await r2.send(
-            new PutObjectCommand({
-              Bucket: process.env.R2_IMAGES_BUCKET_NAME,
-              Key: fileName,
-              Body: processedBuffer,
-              ContentType: contentType,
-              Metadata: {
-                blog_id: blogId,
-                uploaded_at: new Date().toISOString(),
-                is_video: isVideo.toString(),
-              },
-            })
-          );
-
-          // Construct the public URL
-          const publicUrl = `https://${process.env.R2_PUBLIC_DOMAIN}/${fileName}`;
-
-          // Insert record into blog_images table
-          const supabase = await createClient();
-          const { error: dbError } = await supabase.from("blog_images").insert({
-            blog_id: blogId,
-            file_name: fileName,
-            file_url: publicUrl,
-            size_in_bytes: processedBuffer.length,
-            content_type: contentType,
-            is_video: isVideo,
-          });
-
-          if (dbError) {
-            console.error("Database insert error:", dbError);
-            // Attempt to clean up the R2 upload
-            try {
-              await r2.send(
-                new DeleteObjectCommand({
-                  Bucket: process.env.R2_IMAGES_BUCKET_NAME,
-                  Key: fileName,
-                })
-              );
-              return c.json(
-                { error: "Failed to save image metadata" },
-                { status: 500 }
-              );
-            } catch (deleteError) {
-              // Log both errors for investigation
-              console.error("Failed to delete orphaned R2 image:", deleteError);
-              axiom.ingest(AXIOM_DATASETS.api, {
-                message: "Orphaned R2 image",
-                fileName,
-                blogId,
-                dbError,
-                deleteError,
-                error: true,
-              });
-              return c.json(
-                { error: "Failed to process image completely" },
-                { status: 500 }
-              );
-            }
-          }
-
-          return c.json(
-            {
-              url: publicUrl,
-              fileName: fileName,
-            },
-            { status: 200 }
-          );
-        } catch (error) {
-          console.error("R2 upload error:", error);
-          return c.json({ error: "Failed to upload image" }, { status: 500 });
-        }
-      } catch (error) {
-        console.error("Image upload error:", error);
-        return c.json(
-          { error: "Error processing or uploading image" },
-          { status: 500 }
+        const uploaded = await storeMediaFile(
+          user.id,
+          blogId,
+          `${providedName || (isVideo ? "video" : "image")}.${fileExtension}`,
+          contentType,
+          processedBuffer
         );
+        return c.json(uploaded, 200);
+      } catch (error) {
+        return mediaError(c, error);
       }
     }
   )
@@ -573,76 +401,10 @@ const api = new Hono()
           return c.json({ error: "Unauthorized" }, { status: 401 });
         }
 
-        // Re-added: Delete from Supabase DB first, matching on file_name
-        const supabase = await createClient();
-        const { error: dbError } = await supabase
-          .from("blog_images")
-          .delete()
-          // Match on blog_id and the specific file names (R2 keys)
-          .eq("blog_id", blogId)
-          .in("file_name", fileNames);
-
-        if (dbError) {
-          console.error("Database delete error:", dbError);
-          // Log error, but maybe proceed to R2 deletion attempt anyway?
-          // For now, we stop if DB delete fails.
-          axiom.ingest(AXIOM_DATASETS.api, {
-            message: "Failed to delete image metadata from DB",
-            blogId,
-            fileNames,
-            dbError,
-            error: true,
-          });
-          return c.json(
-            { error: "Failed to delete image metadata" },
-            { status: 500 }
-          );
-        }
-
-        // Delete from R2
-        const r2 = createR2Client();
-        const deleteErrors: { fileName: string; error: unknown }[] = [];
-
-        // Process deletions in parallel
-        await Promise.all(
-          fileNames.map(async (fileName: string) => {
-            try {
-              await r2.send(
-                new DeleteObjectCommand({
-                  Bucket: process.env.R2_IMAGES_BUCKET_NAME,
-                  Key: fileName,
-                })
-              );
-            } catch (r2Error) {
-              console.error("R2 delete error:", r2Error);
-              deleteErrors.push({ fileName, error: r2Error });
-            }
-          })
-        );
-
-        if (deleteErrors.length > 0) {
-          axiom.ingest(AXIOM_DATASETS.api, {
-            message: "Failed to delete some R2 images",
-            blogId,
-            error: true,
-            deleteErrors,
-          });
-          return c.json(
-            {
-              error: "Failed to delete some images from storage",
-              deleteErrors,
-            },
-            { status: 500 }
-          );
-        }
-
-        return c.json(
-          { message: "Images deleted successfully" },
-          { status: 200 }
-        );
+        await deleteMediaFiles(blogId, fileNames);
+        return c.json({ message: "Images deleted successfully" }, 200);
       } catch (error) {
-        console.error("Image deletion error:", error);
-        return c.json({ error: "Error deleting images" }, { status: 500 });
+        return mediaError(c, error);
       }
     }
   )
@@ -686,30 +448,20 @@ const api = new Hono()
       // validate slug is url friendly
       // Create author in supabase
 
-      const r2 = createR2Client();
-
       let imageUrl = "";
-
-      if (image) {
-        const buffer = Buffer.from(await image.arrayBuffer());
-        const timestamp = Date.now().toString().slice(-6); // Last 6 digits of timestamp
-        const fileName = `${slug}-${timestamp}.${image.type.split("/")[1]}`;
-        await r2.send(
-          new PutObjectCommand({
-            Bucket: process.env.R2_IMAGES_BUCKET_NAME,
-            Key: `authors/${fileName}`,
-            Body: buffer,
-            ContentType: image.type,
-            Metadata: {
-              blog_id: blogId,
-              uploaded_at: new Date().toISOString(),
-              name,
-              slug,
-            },
-          })
-        );
-
-        imageUrl = `https://${process.env.R2_PUBLIC_DOMAIN}/authors/${fileName}`;
+      if (image && image.size > 0) {
+        try {
+          const uploaded = await storeMediaFile(
+            user.id,
+            blogId,
+            image.name,
+            image.type,
+            Buffer.from(await image.arrayBuffer())
+          );
+          imageUrl = uploaded.url;
+        } catch (error) {
+          return mediaError(c, error);
+        }
       }
 
       const supabase = await createClient();
@@ -765,28 +517,18 @@ const api = new Hono()
       let imageUrl: string | undefined;
 
       if (image && image.size > 0) {
-        const r2 = createR2Client();
-        const buffer = Buffer.from(await image.arrayBuffer());
-        const timestamp = Date.now().toString().slice(-6);
-        const fileName = `${authorSlug}-${timestamp}.${
-          image.type.split("/")[1]
-        }`;
-
-        await r2.send(
-          new PutObjectCommand({
-            Bucket: process.env.R2_IMAGES_BUCKET_NAME,
-            Key: `authors/${fileName}`,
-            Body: buffer,
-            ContentType: image.type,
-            Metadata: {
-              blog_id: blogId,
-              uploaded_at: new Date().toISOString(),
-              slug: authorSlug,
-            },
-          })
-        );
-
-        imageUrl = `https://${process.env.R2_PUBLIC_DOMAIN}/authors/${fileName}`;
+        try {
+          const uploaded = await storeMediaFile(
+            user.id,
+            blogId,
+            image.name,
+            image.type,
+            Buffer.from(await image.arrayBuffer())
+          );
+          imageUrl = uploaded.url;
+        } catch (error) {
+          return mediaError(c, error);
+        }
       }
 
       // Prepare update data
@@ -825,7 +567,7 @@ const api = new Hono()
     ),
     async (c) => {
       const blogId = c.req.param("blog_id");
-      const { fileName, contentType, sizeInBytes } = await c.req.json();
+      const { fileName } = c.req.valid("json");
       const { user } = await getUser();
 
       if (!user || !user.id) {
@@ -837,47 +579,12 @@ const api = new Hono()
         return c.json({ error: "Unauthorized" }, { status: 401 });
       }
 
-      // TODO: Optionally add R2 HeadObjectCommand check here to verify file existence
-
-      const supabase = await createClient();
-      const publicUrl = `https://${process.env.R2_PUBLIC_DOMAIN}/${fileName}`;
-
-      // Update the existing pending record
-      const { error: updateError } = await supabase
-        .from("blog_images")
-        .update({
-          upload_status: "uploaded",
-          file_url: publicUrl,
-          file_name: fileName,
-          content_type: contentType,
-          size_in_bytes: sizeInBytes,
-          is_video: contentType.startsWith("video/"),
-        })
-        .match({
-          blog_id: blogId,
-          file_name: fileName,
-          upload_status: "pending",
-        });
-
-      if (updateError) {
-        console.error("Database update error on confirm:", updateError);
-        // If the update failed, maybe the record wasn't 'pending' or didn't exist?
-        // Consider adding cleanup logic for R2 object if needed
-        axiom.ingest(AXIOM_DATASETS.api, {
-          message: "Failed to confirm upload in DB",
-          fileName,
-          blogId,
-          userId: user.id,
-          updateError,
-          error: true,
-        });
-        return c.json({ error: "Failed to confirm upload" }, { status: 500 });
+      try {
+        const url = await confirmMediaUpload(blogId, fileName);
+        return c.json({ message: "Upload confirmed", url }, 200);
+      } catch (error) {
+        return mediaError(c, error);
       }
-
-      return c.json(
-        { message: "Upload confirmed", url: publicUrl },
-        { status: 200 }
-      );
     }
   );
 

@@ -2,6 +2,7 @@
 /* eslint-disable @next/next/no-img-element */
 import { useRouter } from "next/router";
 import { PropsWithChildren, useState, useRef } from "react";
+import { MediaStorageNotice } from "./MediaStorageNotice";
 import { ImageUploader } from "./ImageUploader";
 import {
   Dialog,
@@ -75,9 +76,10 @@ export function ImagePicker({
               <TabsTrigger value="upload">Upload</TabsTrigger>
               <TabsTrigger value="embed">Embed</TabsTrigger>
             </TabsList>
+            <MediaStorageNotice />
             <TabsContent value="images">
               <div className="relative">
-                <div className="overflow-auto">
+                <div className="max-h-[60vh] overflow-auto">
                   <div className="grid grid-cols-2 gap-3 p-2 md:grid-cols-3">
                     {media?.isLoading ? (
                       <div className="col-span-full flex flex-col items-center justify-center py-28">
@@ -159,6 +161,7 @@ export function ImagePicker({
                       </button>
                     ))}
                   </div>
+                  <MediaPageControls media={media} />
                 </div>
                 {showFooter && (
                   <DialogFooter>
@@ -190,8 +193,7 @@ export function ImagePicker({
               <ImageUploader
                 className="w-full max-w-full"
                 onSuccessfulUpload={() => {
-                  media.refetch();
-                  toast.success("Image uploaded");
+                  void media.refreshNewest();
                   setTab("images");
                 }}
                 blogId={blogId}
@@ -268,6 +270,35 @@ export function ImagePicker({
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+export function MediaPageControls({
+  media,
+}: {
+  media: ReturnType<typeof useMediaQuery>;
+}) {
+  if (!media.hasNextPage && !media.isError) return null;
+  return (
+    <div className="flex flex-col items-center gap-2 py-3">
+      {media.isError && <p role="alert">Couldn’t load images.</p>}
+      <Button
+        type="button"
+        variant="outline"
+        disabled={media.isFetching}
+        onClick={() =>
+          media.isError && !media.isFetchNextPageError
+            ? media.refetch()
+            : media.fetchNextPage()
+        }
+      >
+        {media.isFetching
+          ? "Loading…"
+          : media.isError
+          ? "Try again"
+          : "Load older images"}
+      </Button>
+    </div>
   );
 }
 

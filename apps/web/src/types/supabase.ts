@@ -870,6 +870,23 @@ export type Database = {
         Args: { blog_id: string; given_user_id: string }
         Returns: boolean
       }
+      media_storage_usage: {
+        Args: { account_id: string }
+        Returns: {
+          limit_bytes: number
+          used_bytes: number
+        }[]
+      }
+      reserve_media_upload: {
+        Args: {
+          account_id: string
+          byte_count: number
+          media_type: string
+          object_name: string
+          target_blog: string
+        }
+        Returns: undefined
+      }
       requesting_user_id: {
         Args: Record<PropertyKey, never>
         Returns: string

@@ -194,21 +194,21 @@ export function CreateAuthorDialog({
             isLoading={createAuthor.isPending}
             onSubmit={async (data) => {
               try {
-                const res = await createAuthor.mutateAsync({
+                await createAuthor.mutateAsync({
                   form: data,
                   param: {
                     blog_id: blogId,
                   },
                 });
-                if (!res.ok) {
-                  console.error(res);
-                  return;
-                }
                 toast.success("Author created");
                 setOpen(false);
               } catch (error) {
                 console.error(error);
-                toast.error("Failed to create author.");
+                toast.error(
+                  error instanceof Error
+                    ? error.message
+                    : "Failed to create author."
+                );
               }
             }}
           />
@@ -267,7 +267,11 @@ export function UpdateAuthorDialog({
               onOpenChange(false);
             } catch (error) {
               console.error(error);
-              toast.error("Failed to update author.");
+              toast.error(
+                error instanceof Error
+                  ? error.message
+                  : "Failed to update author."
+              );
             }
           }}
         />

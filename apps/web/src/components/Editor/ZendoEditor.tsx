@@ -218,6 +218,7 @@ export const ZendoEditor = (props: Props) => {
       },
     });
 
+    void queryClient.invalidateQueries({ queryKey: ["media-storage"] });
     if (!signedUrlRes.ok) {
       const errorData = await signedUrlRes.json();
       throw new Error(

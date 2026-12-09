@@ -1,116 +1,33 @@
 import { createSupabaseBrowserClient } from "@/lib/supabase";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { API } from "app/utils/api-client";
-import { Airplay } from "lucide-react";
-
-// export const useImages = (blogId: string) =>
-//   useQuery({
-//     queryKey: ["images", blogId],
-//     queryFn: () => api.images.getAll(blogId),
-//   });
+import { firstMediaPage, loadMediaPage } from "./media-page";
 
 export const useMediaQuery = (
   blogId: string,
   { enabled }: { enabled: boolean }
 ) => {
-  const supa = createSupabaseBrowserClient();
-  const query = useQuery({
-    queryKey: ["media", blogId],
-    queryFn: async () => {
-      const { data: blogImages } = await supa
-        .from("blog_images")
-        .select("id, file_url, file_name, created_at, size_in_bytes")
-        .eq("blog_id", blogId);
-
-      const res = await supa.storage.from("images").list(blogId, {
-        sortBy: {
-          column: "created_at",
-          order: "desc",
-        },
-      });
-      if (res.data) {
-        const data = res.data.map((item) => {
-          const itemUrlRes = supa.storage
-            .from("images")
-            .getPublicUrl(`${blogId}/${item.name}`);
-          const itemUrl = itemUrlRes.data.publicUrl;
-          const newItem = {
-            ...item,
-            url: itemUrl,
-            supabase_hosted: true,
-          };
-
-          return newItem;
-        });
-
-        type Image = {
-          id: string;
-          url: string | null;
-          name: string;
-          created_at: string;
-          size_in_bytes?: number | null;
-          supabase_hosted?: boolean;
-        };
-
-        const formattedBlogImages = blogImages?.map((image) => ({
-          ...image,
-          id: image.id.toString(),
-          url: image.file_url,
-          name: image.file_name,
-          size_in_bytes: image.size_in_bytes,
-        }));
-
-        const allImages: Image[] = [
-          ...data.map((item) => ({
-            ...item,
-            id: item.id,
-            url: item.url,
-            name: item.name,
-            created_at: item.created_at,
-            supabase_hosted: true,
-          })),
-          ...(formattedBlogImages || []),
-        ];
-
-        return allImages.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
-      }
-
-      if (res.error) {
-        throw new Error(res.error.message);
-      }
-    },
-    enabled,
-  });
-
-  return query;
-};
-
-export function useUploadMediaMutation() {
-  const supa = createSupabaseBrowserClient();
+  const client = createSupabaseBrowserClient();
   const queryClient = useQueryClient();
-
-  const mutation = useMutation({
-    mutationFn: async ({
-      path,
-      fileBody,
-    }: {
-      path: string;
-      fileBody: Blob;
-    }) => {
-      const res = await supa.storage.from("images").upload(path, fileBody);
-      if (res.error) {
-        throw new Error(res.error.message);
-      }
-
-      return res;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["media"] });
-    },
+  const queryKey = ["media", blogId];
+  const query = useInfiniteQuery({
+    queryKey,
+    enabled: enabled && !!blogId,
+    initialPageParam: firstMediaPage,
+    queryFn: ({ pageParam }) => loadMediaPage(client, blogId, pageParam),
+    getNextPageParam: (page) => page.next,
+    select: (data) => data.pages.flatMap((page) => page.items),
   });
 
-  return mutation;
-}
+  return {
+    ...query,
+    refreshNewest: () => queryClient.resetQueries({ queryKey, exact: true }),
+  };
+};
 
 export function useDeleteMediaMutation() {
   const supa = createSupabaseBrowserClient();
@@ -175,6 +92,7 @@ export function useDeleteMediaMutation() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["media"] });
+      queryClient.invalidateQueries({ queryKey: ["media-storage"] });
     },
   });
 

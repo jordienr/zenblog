@@ -1,9 +1,14 @@
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { Media, ImageSelector } from "@/components/Images/ImagePicker";
+import {
+  Media,
+  ImageSelector,
+  MediaPageControls,
+} from "@/components/Images/ImagePicker";
 import {
   useDeleteMediaMutation,
   useMediaQuery,
 } from "@/components/Images/Images.queries";
+import { MediaStorageNotice } from "@/components/Images/MediaStorageNotice";
 import { ImageUploader } from "@/components/Images/ImageUploader";
 import { Button } from "@/components/ui/button";
 import {
@@ -107,6 +112,7 @@ export default function MediaPage() {
       }
     >
       <Section>
+        <MediaStorageNotice />
         {media.data?.length === 0 ? (
           <>
             <div className="p-12 py-32 text-center">
@@ -128,6 +134,7 @@ export default function MediaPage() {
             />
           </div>
         )}
+        <MediaPageControls media={media} />
       </Section>
     </AppLayout>
   );
