@@ -8,7 +8,6 @@ import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
-import { Smile } from "lucide-react";
 import { useSubscriptionQuery } from "@/queries/subscription";
 import { SubscribeSection } from "../account";
 import { MAX_BLOGS_PER_PLAN } from "@/lib/pricing.constants";
@@ -16,7 +15,8 @@ import { MAX_BLOGS_PER_PLAN } from "@/lib/pricing.constants";
 export default function CreateBlog() {
   const DEFAULT_EMOJI = "📝";
 
-  const { data: subscription, isLoading } = useSubscriptionQuery();
+  const subscriptionQuery = useSubscriptionQuery();
+  const { data: subscription, isLoading } = subscriptionQuery;
 
   type FormData = {
     title: string;
@@ -34,30 +34,30 @@ export default function CreateBlog() {
   const [submitting, setSubmitting] = useState(false);
 
   const onSubmit = async (data: FormData) => {
+    if (!subscription?.isValidSubscription || subscription.plan !== "pro") {
+      return;
+    }
     setSubmitting(true);
-    const res = await createBlog.mutateAsync({
-      title: data.title,
-      description: data.description || "",
-      emoji: DEFAULT_EMOJI,
-    });
-
-    if (res.error) {
-      if (res.error.code === "23505") {
-        toast.error("Slug already exists. Please choose another slug");
-        document.getElementById("slug-input")?.focus();
+    try {
+      const result = await createBlog.mutateAsync({
+        title: data.title,
+        description: data.description || "",
+        emoji: DEFAULT_EMOJI,
+      });
+      if (result.error || !result.data?.id) {
+        if (result.error?.code === "42501") {
+          void subscriptionQuery.refetch();
+          toast.error("Pro is required to create a blog.");
+        } else {
+          toast.error("Could not create the blog. Please try again.");
+        }
         return;
       }
-    }
-
-    if (res?.data?.id) {
-      await router.push(`/blogs/${res.data.id}/posts`);
-    }
-
-    setSubmitting(false);
-
-    if (createBlog.isError) {
-      console.error(createBlog.error);
-      alert("Error creating blog, please try again");
+      await router.push(`/blogs/${result.data.id}/posts`);
+    } catch {
+      toast.error("Could not create the blog. Please try again.");
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -65,53 +65,37 @@ export default function CreateBlog() {
     return <AppLayout loading={true} />;
   }
 
-  // if (
-  //   (subscription?.plan === "free" || !subscription?.isValidSubscription) &&
-  //   totalBlogs >= 1
-  // ) {
-  //   return (
-  //     <AppLayout loading={createBlog.isPending || submitting}>
-  //       <div className="section mx-auto my-12 max-w-4xl px-4 py-12">
-  //         <h2 className="mt-2">
-  //           <div className="flex justify-center">
-  //             <Smile size={24} className="mb-2 text-orange-500" />
-  //           </div>
-  //           <span className="block text-center text-lg font-semibold">
-  //             You have reached the blog limit for your plan.
-  //           </span>
-  //         </h2>
-  //         <div className="text-center">
-  //           <p className="text-zinc-500">
-  //             Update your plan to create more blogs.
-  //           </p>
-  //         </div>
-  //         <hr className="my-8" />
-  //         <div className="mt-8">
-  //           <SubscribeSection />
-  //         </div>
-  //       </div>
-  //     </AppLayout>
-  //   );
-  // }
-
-  if (
-    subscription?.plan &&
-    totalBlogs >= MAX_BLOGS_PER_PLAN[subscription.plan]
-  ) {
+  if (subscriptionQuery.isError) {
     return (
-      <AppLayout loading={createBlog.isPending}>
+      <AppLayout>
+        <div className="mx-auto mt-12 max-w-lg text-center">
+          <p>Could not check your subscription.</p>
+          <Button onClick={() => void subscriptionQuery.refetch()}>
+            Try again
+          </Button>
+        </div>
+      </AppLayout>
+    );
+  }
+
+  if (!subscription?.isValidSubscription || subscription.plan !== "pro") {
+    return (
+      <AppLayout>
         <div className="section mx-auto my-12 max-w-3xl px-4 py-8">
-          <h2 className="my-8">
-            <div className="flex justify-center">
-              <Smile size={32} className="mb-2 text-orange-500" />
-            </div>
-            <span className="block text-center text-lg font-semibold">
-              The {subscription.plan} plan can only create{" "}
-              {MAX_BLOGS_PER_PLAN[subscription.plan]}{" "}
-              {MAX_BLOGS_PER_PLAN[subscription.plan] === 1 ? "blog" : "blogs"}
-            </span>
-          </h2>
+          <h1 className="mb-8 text-center text-lg font-semibold">
+            You need Zenblog Pro to create a new blog
+          </h1>
           <SubscribeSection />
+        </div>
+      </AppLayout>
+    );
+  }
+
+  if (totalBlogs >= MAX_BLOGS_PER_PLAN.pro) {
+    return (
+      <AppLayout>
+        <div className="mx-auto mt-12 max-w-lg text-center">
+          <p>You have reached the blog limit for your plan.</p>
         </div>
       </AppLayout>
     );

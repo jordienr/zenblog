@@ -26,8 +26,9 @@ export default function TermsOfService() {
           <br />
           Zenblog provides a platform that allows users to record their screen
           and webcam, edit their recordings, generate shareable links, and
-          collaborate with others through "Spaces." We offer a free plan with
-          usage limits and a paid "Zenblog Pro" plan.
+          collaborate with others through "Spaces." A Zenblog Pro subscription
+          is required to create new blogs. Existing blogs on the legacy free
+          plan keep their current plan.
         </li>
         <li>
           <h3>User Accounts</h3>

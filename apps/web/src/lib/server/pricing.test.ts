@@ -47,6 +47,8 @@ describe("server pricing", () => {
     const catalog = getPricingCatalog();
     const pro = getPricingPlan("pro");
 
+    expect(catalog.plans.map(({ id }) => id)).toEqual(["pro"]);
+    expect(getPricingPlan("free")).toBeUndefined();
     expect(catalog.trialPeriodDays).toBe(14);
     expect(pro).toBeDefined();
     expect(formatPrice(pro!.prices.month)).toBe("$9.99");

@@ -8,24 +8,6 @@ const PRICING_CATALOG = {
   trialPeriodDays: 14,
   plans: [
     {
-      id: "free",
-      title: "Free",
-      description: "For personal blogs or small projects",
-      prices: {
-        month: { currency: "usd", unitAmount: 0 },
-        year: { currency: "usd", unitAmount: 0 },
-      },
-      features: [
-        "1 blog",
-        "1 author",
-        "Unlimited posts",
-        "800 MB of media storage",
-        "5 MB per file",
-        "40k API requests per month",
-        "Email support",
-      ],
-    },
-    {
       id: "pro",
       title: "Pro",
       description: "For growing teams",

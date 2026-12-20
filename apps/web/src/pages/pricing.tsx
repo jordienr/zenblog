@@ -52,7 +52,7 @@ export default function Pricing({ pricing }: PricingPageProps) {
       <main className="mx-auto mt-8 max-w-4xl px-4">
         <div className="text-center">
           <h1 className="text-2xl font-medium">
-            Start for free, upgrade when you need it
+            One plan for all your blogs
           </h1>
           <p className="mt-2 text-slate-500">
             Simple pricing, cancel anytime, no questions asked.
@@ -75,7 +75,7 @@ export default function Pricing({ pricing }: PricingPageProps) {
               Yearly{yearlySavings > 0 ? ` (Save ${yearlySavings}%)` : ""}
             </Button>
           </div>
-          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          <div className="mx-auto mt-4 grid max-w-lg gap-4">
             {pricing.plans.map((plan) => (
               <PricingCard
                 key={plan.id}
@@ -170,10 +170,10 @@ export function PricingCard({
     return (
       <p className="text-slate-500">
         <span className="text-2xl font-medium text-slate-900">
-          {formatPrice(price)}
+          {monthlyEquivalent}
         </span>{" "}
-        per year <br />
-        {monthlyEquivalent} per month
+        per month <br />
+        {formatPrice(price)} billed yearly
       </p>
     );
   })();
@@ -208,7 +208,7 @@ export function PricingCard({
         <div className="mt-5">
           {price.unitAmount !== 0 && (
             <div className="mb-2 text-center font-mono text-xs text-slate-500">
-              Try it free for {trialPeriodDays} days!
+              {trialPeriodDays}-day Pro trial
             </div>
           )}
           <Button className="w-full" onClick={onClick}>

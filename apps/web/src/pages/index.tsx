@@ -125,12 +125,12 @@ const Home = () => {
                   image and video uploads, and a type-safe API client.
                 </p>
                 <div className="mt-5 flex items-center gap-4">
-                  <Link className="inline-flex" href="/sign-up">
+                  <Link className="inline-flex" href="/pricing">
                     <Button
                       size="default"
                       className="rounded-full bg-gradient-to-b from-slate-800 to-slate-900 font-medium"
                     >
-                      Start blogging for free <ArrowRight className="ml-0.5" />
+                      See pricing <ArrowRight className="ml-0.5" />
                     </Button>
                   </Link>
 
