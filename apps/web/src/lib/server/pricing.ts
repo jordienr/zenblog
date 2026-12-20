@@ -82,3 +82,12 @@ export function getCheckoutPricing(
     },
   };
 }
+
+export function getCheckoutReturnURLs(baseURL: string, environment?: string) {
+  const origin =
+    environment === "production" ? "https://www.zenblog.com" : baseURL;
+  return {
+    success_url: new URL("/account?success=true", origin).href,
+    cancel_url: new URL("/account?canceled=true", origin).href,
+  };
+}

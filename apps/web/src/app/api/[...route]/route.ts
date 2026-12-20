@@ -18,7 +18,11 @@ import {
   PricingPlanInterval,
   PricingPlanId,
 } from "@/lib/pricing.constants";
-import { getCheckoutPricing, getPricingCatalog } from "@/lib/server/pricing";
+import {
+  getCheckoutPricing,
+  getCheckoutReturnURLs,
+  getPricingCatalog,
+} from "@/lib/server/pricing";
 import sharp from "sharp";
 import { HTTPException } from "hono/http-exception";
 import {
@@ -158,8 +162,7 @@ const api = new Hono()
           customer: customer.id,
           mode: "subscription",
           allow_promotion_codes: true,
-          success_url: `${BASE_URL}/account?success=true`,
-          cancel_url: `${BASE_URL}/account?canceled=true`,
+          ...getCheckoutReturnURLs(BASE_URL, process.env.VERCEL_ENV),
           subscription_data: {
             trial_period_days: getPricingCatalog().trialPeriodDays,
             metadata: {

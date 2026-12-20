@@ -4,6 +4,7 @@ import {
 } from "../pricing.constants";
 import {
   getCheckoutPricing,
+  getCheckoutReturnURLs,
   getPricingCatalog,
   getPricingPlan,
 } from "./pricing";
@@ -41,6 +42,18 @@ describe("server pricing", () => {
       },
     });
     expect(getCheckoutPricing("free", "month")).toBeNull();
+  });
+
+  test("pins production checkout returns to the public Zenblog URL", () => {
+    expect(
+      getCheckoutReturnURLs("http://127.0.0.1:8082", "production")
+    ).toEqual({
+      success_url: "https://www.zenblog.com/account?success=true",
+      cancel_url: "https://www.zenblog.com/account?canceled=true",
+    });
+    expect(
+      getCheckoutReturnURLs("http://127.0.0.1:8082", "development").success_url
+    ).toBe("http://127.0.0.1:8082/account?success=true");
   });
 
   test("exposes matching UI values and trial", () => {
