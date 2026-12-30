@@ -31,6 +31,8 @@
     "@turbo/gen": "^1.9.7",
     "concurrently": "^8.2.2",
     "eslint": "^9.0.0",
+    "jsdom": "26.1.0",
+    "playwright-core": "1.56.1",
     "prettier": "^2.5.1",
     "shiki": "^1.5.1",
     "turbo": "^2.0.3",

@@ -1,3 +1,4 @@
+import { AgentCredentials } from "@/components/AgentCredentials";
 import { Button } from "@/components/ui/button";
 import AppLayout, { Section, SectionTitle } from "@/layouts/AppLayout";
 import {
@@ -362,6 +363,9 @@ const AccountPage = () => {
           />
         </AccountList>
       </Section>
+      {process.env.NEXT_PUBLIC_ZEN_AGENT_SETTINGS === "1" && (
+        <AgentCredentials />
+      )}
       <Section className="my-4 px-4">
         <SectionTitle>Subscription</SectionTitle>
         {subscription.isLoading ? (

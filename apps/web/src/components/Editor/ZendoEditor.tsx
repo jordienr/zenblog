@@ -18,13 +18,12 @@ import { useForm } from "react-hook-form";
 import { ImagePicker } from "../Images/ImagePicker";
 import { BsFillImageFill } from "react-icons/bs";
 import TiptapImage from "@tiptap/extension-image";
-import StarterKit from "@tiptap/starter-kit";
+import { editorTextExtensions } from "@/lib/editor-text";
 import { handleImagePaste, UploadImagesPlugin } from "./upload-image";
 import { generateSlug } from "@/lib/utils/slugs";
 import { Label } from "../ui/label";
 import { useRouter } from "next/router";
 import { useBlogQuery, useBlogsQuery } from "@/queries/blogs";
-import Underline from "@tiptap/extension-underline";
 import Link from "next/link";
 import {
   DropdownMenu,
@@ -36,7 +35,6 @@ import {
 import { Calendar } from "../ui/calendar";
 import { usePostsQuery } from "@/queries/posts";
 import { IoClose } from "react-icons/io5";
-import TiptapLink from "@tiptap/extension-link";
 import Placeholder from "@tiptap/extension-placeholder";
 import { toast } from "sonner";
 import { Database } from "@/types/supabase";
@@ -113,6 +111,7 @@ type Props = {
   loading?: boolean;
   onSave: (data: OnSaveData) => Promise<void>;
   readOnly?: boolean;
+  versioned?: boolean;
   post?: Database["public"]["Tables"]["posts"]["Row"];
   tags?: { id: string; name: string; slug: string }[];
   authors?: { id: number; name: string; image_url: string | null }[];
@@ -157,7 +156,7 @@ export const ZendoEditor = (props: Props) => {
   );
   const today = new Date().toISOString();
   const [publishedAt, setPublishedAt] = React.useState<string | undefined>(
-    props.post?.published_at || today
+    props.post?.published_at || (props.versioned ? undefined : today)
   );
 
   const [coverImgUrl, setCoverImgUrl] = React.useState<string | undefined>(
@@ -291,26 +290,13 @@ export const ZendoEditor = (props: Props) => {
         },
       },
       extensions: [
-        StarterKit.configure({
-          heading: {
-            levels: [2, 3, 4, 5, 6],
-          },
-        }),
-        TiptapLink.configure({
-          openOnClick: false,
-          HTMLAttributes: {
-            target: "_blank",
-            rel: "noopener noreferrer",
-          },
-          linkOnPaste: true,
-        }),
+        ...editorTextExtensions(),
         Placeholder.configure({
           placeholder: "Start writing or use `/` for commands",
         }),
         SlashCommand.configure({
           suggestion: getSlashCommandSuggestions([]),
         }),
-        Underline,
         TrailingNode,
         TiptapImage.extend({
           addAttributes() {
@@ -437,10 +423,20 @@ export const ZendoEditor = (props: Props) => {
       html_content,
       title: data.title,
       slug: data.slug,
-      cover_image: data.cover_image || "",
+      cover_image:
+        props.versioned && props.post?.cover_image === null && !data.cover_image
+          ? undefined
+          : data.cover_image || "",
       published,
-      published_at: publishedAt || new Date().toISOString(),
-      metadata,
+      published_at:
+        publishedAt ||
+        (props.versioned && !published ? undefined : new Date().toISOString()),
+      metadata:
+        props.versioned &&
+        props.post?.meta === null &&
+        !Object.keys(metadata).length
+          ? undefined
+          : metadata,
       tags,
       excerpt: data.excerpt,
       category_id,

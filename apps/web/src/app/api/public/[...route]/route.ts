@@ -1,6 +1,5 @@
 import { handle } from "hono/vercel";
-import type { NextRequest } from "next/server";
-import { createClient } from "@/lib/server/supabase";
+import { createPublicClient } from "@/lib/server/supabase";
 import { logger } from "hono/logger";
 import { prettyJSON } from "hono/pretty-json";
 import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
@@ -99,7 +98,7 @@ app.openapi(getPostsRoute, async (c) => {
   const categoryFilter = c.req.query("category");
   const tagsFilter = c.req.query("tags")?.split(",");
   const authorFilter = c.req.query("author");
-  const supabase = await createClient();
+  const supabase = await createPublicClient();
 
   if (!isValidBlogId(rawBlogId)) {
     return throwError(c, "MISSING_BLOG_ID");
@@ -235,7 +234,7 @@ const getPostBySlugRoute = createRoute({
 app.openapi(getPostBySlugRoute, async (c) => {
   const rawBlogId = c.req.param("blogId");
   const slug = c.req.param("slug");
-  const supabase = await createClient();
+  const supabase = await createPublicClient();
 
   if (!isValidBlogId(rawBlogId) || !slug?.trim()) {
     return throwError(c, "MISSING_BLOG_ID_OR_SLUG");
@@ -250,6 +249,8 @@ app.openapi(getPostBySlugRoute, async (c) => {
     )
     .eq("blog_id", blogId)
     .eq("slug", slug)
+    .eq("published", true)
+    .eq("deleted", false)
     .single();
 
   if (error || !post) {
@@ -348,7 +349,7 @@ app.openapi(getCategoriesRoute, async (c) => {
   const rawBlogId = c.req.param("blogId");
   const offset = parseInt(c.req.query("offset") || "0");
   const limit = parseInt(c.req.query("limit") || "30");
-  const supabase = await createClient();
+  const supabase = await createPublicClient();
 
   if (!isValidBlogId(rawBlogId)) {
     return throwError(c, "MISSING_BLOG_ID");
@@ -423,7 +424,7 @@ app.openapi(getTagsRoute, async (c) => {
   const rawBlogId = c.req.param("blogId");
   const offset = parseInt(c.req.query("offset") || "0");
   const limit = parseInt(c.req.query("limit") || "30");
-  const supabase = await createClient();
+  const supabase = await createPublicClient();
 
   if (!isValidBlogId(rawBlogId)) {
     return throwError(c, "MISSING_BLOG_ID");
@@ -498,7 +499,7 @@ app.openapi(getAuthorsRoute, async (c) => {
   const rawBlogId = c.req.param("blogId");
   const offset = parseInt(c.req.query("offset") || "0");
   const limit = parseInt(c.req.query("limit") || "30");
-  const supabase = await createClient();
+  const supabase = await createPublicClient();
 
   if (!isValidBlogId(rawBlogId)) {
     return throwError(c, "MISSING_BLOG_ID");
@@ -578,7 +579,7 @@ const getAuthorBySlugRoute = createRoute({
 app.openapi(getAuthorBySlugRoute, async (c) => {
   const rawBlogId = c.req.param("blogId");
   const slug = c.req.param("slug");
-  const supabase = await createClient();
+  const supabase = await createPublicClient();
 
   if (!isValidBlogId(rawBlogId) || !slug?.trim()) {
     return throwError(c, "MISSING_BLOG_ID_OR_SLUG");
@@ -651,17 +652,7 @@ app.get(
   })
 );
 
-class NextFetchEventLike {
-  constructor(readonly request: Request) {}
-  respondWith(_promise: Response | Promise<Response>) {}
-  passThroughOnException() {}
-  waitUntil(_promise: Promise<void>) {}
-}
-
-const honoHandler = handle(app);
-
-const routeHandler = (request: NextRequest) =>
-  honoHandler(request, new NextFetchEventLike(request) as any);
+const routeHandler = handle(app);
 
 export const GET = routeHandler;
 export const POST = routeHandler;

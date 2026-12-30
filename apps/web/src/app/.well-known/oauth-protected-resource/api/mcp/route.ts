@@ -1,0 +1,10 @@
+import { protect, closed } from "@/lib/server/management/ingress";
+import { metadata } from "@/lib/server/management/oauth";
+export const dynamic = "force-dynamic";
+export const GET = protect("metadata", metadata);
+export const POST = closed;
+export const PATCH = closed;
+export const PUT = closed;
+export const OPTIONS = closed;
+export const DELETE = closed;
+export const HEAD = closed;

@@ -30,7 +30,8 @@ export function useAuthorsQuery() {
 
 export function useAuthors({ blogId }: { blogId: string }) {
   return useQuery({
-    queryKey: keys.authors,
+    enabled: !!blogId && blogId !== "demo",
+    queryKey: [...keys.authors,blogId],
     queryFn: async () => {
       const { data, error } = await sb
         .from("authors")
@@ -141,7 +142,7 @@ export function usePostAuthorsQuery({
   blogId: string;
 }) {
   return useQuery({
-    queryKey: keys.postAuthors,
+    queryKey: [...keys.postAuthors,blogId,postId],
     enabled: !!postId && !!blogId,
     queryFn: async () => {
       const { data } = await sb

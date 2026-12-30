@@ -1,0 +1,20 @@
+{
+  "name": "@zenblog/mcp-issuer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.mts",
+      "default": "./issuer.mjs"
+    }
+  },
+  "dependencies": {
+    "@supabase/ssr": "^0.5.0",
+    "oidc-provider": "9.16.4",
+    "postgres": "3.4.8"
+  }
+}

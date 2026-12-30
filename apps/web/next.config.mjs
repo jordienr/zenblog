@@ -7,6 +7,7 @@ await import("./src/env.mjs");
 /** @type {import("next").NextConfig} */
 const config = {
   reactStrictMode: true,
+  serverExternalPackages: ["oidc-provider"],
   transpilePackages: [ "react-syntax-highlighter" ],
   images: {
     remotePatterns: [

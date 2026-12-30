@@ -1,4 +1,4 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { updateSession } from "./utils/supabase/middleware";
 
 export const config = {
@@ -15,5 +15,13 @@ export const config = {
 };
 
 export default async function proxy(req: NextRequest) {
+  // Discovery must pass the pilot gate before any dashboard Auth calls.
+  if (
+    [
+      "/.well-known/oauth-protected-resource/api/mcp",
+      "/.well-known/oauth-authorization-server",
+    ].includes(req.nextUrl.pathname)
+  )
+    return NextResponse.next();
   return await updateSession(req);
 }

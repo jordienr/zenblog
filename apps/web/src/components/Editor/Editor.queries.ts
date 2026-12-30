@@ -10,7 +10,7 @@ export const useBlogTags = ({ blogId }: UseTags) => {
   const hasBlogId = !!blogId && blogId !== "demo";
 
   const query = useQuery({
-    queryKey: ["tags"],
+    queryKey: ["tags",blogId,"editor"],
     queryFn: async () => {
       const { data, error } = await sb
         .from("tags")

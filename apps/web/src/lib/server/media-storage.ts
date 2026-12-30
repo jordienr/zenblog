@@ -1,8 +1,8 @@
+import { objectName, imageStore } from "./image-store";
 import {
   DeleteObjectCommand,
   HeadObjectCommand,
   PutObjectCommand,
-  S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { HTTPException } from "hono/http-exception";
@@ -10,15 +10,7 @@ import { createAdminClient } from "./supabase/admin";
 
 const bucket = process.env.R2_IMAGES_BUCKET_NAME;
 const urlLifetime = 15 * 60;
-const r2 = new S3Client({
-  region: "auto",
-  requestChecksumCalculation: "WHEN_REQUIRED",
-  endpoint: `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-  credentials: {
-    accessKeyId: process.env.R2_ACCESS_KEY_ID!,
-    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY!,
-  },
-});
+const r2 = imageStore();
 
 function publicUrl(name: string) {
   return `https://${process.env.R2_PUBLIC_DOMAIN}/${name}`;
@@ -118,24 +110,6 @@ async function reserve(
     throw new HTTPException(413, { message: error.message });
   }
   if (error) throw error;
-}
-
-function objectName(original: string) {
-  const dot = original.lastIndexOf(".");
-  const base =
-    (dot < 0 ? original : original.slice(0, dot))
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "")
-      .slice(0, 120) || "image";
-  const ext =
-    dot < 0
-      ? ""
-      : original
-          .slice(dot + 1)
-          .replace(/[^a-zA-Z0-9]/g, "")
-          .slice(0, 12);
-  return `${base}-${crypto.randomUUID()}${ext ? "." + ext : ""}`;
 }
 
 export async function signMediaUpload(

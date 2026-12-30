@@ -18,7 +18,8 @@ type Category = {
 
 export function useCategoriesWithPostCount(blogId: string) {
   return useQuery({
-    queryKey: keys.list,
+    enabled: !!blogId && blogId !== "demo",
+    queryKey: [...keys.list,blogId,"count"],
     queryFn: async () =>
       await sb
         .from("category_post_count")
@@ -32,7 +33,8 @@ export function useCategoriesWithPostCount(blogId: string) {
 
 export function useCategories(blogId: string) {
   return useQuery({
-    queryKey: keys.list,
+    enabled: !!blogId && blogId !== "demo",
+    queryKey: [...keys.list,blogId],
     queryFn: async () => {
       const { data, error } = await sb
         .from("categories")

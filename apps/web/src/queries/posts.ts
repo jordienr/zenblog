@@ -42,38 +42,29 @@ export const usePostQuery = (postSlug: string, blogId: string) => {
   const sb = createSupabaseBrowserClient();
 
   return useQuery({
-    queryKey: ["post", postSlug],
+    queryKey: ["post", blogId, postSlug],
+    enabled: !!postSlug && !!blogId,
+    gcTime: 0,
     queryFn: async () => {
-      const { data, error } = await sb
+      // One PostgREST snapshot for the version, document and associations.
+      const { data } = await sb
         .from("posts")
-        .select("*")
-        .eq("slug", postSlug)
+        .select(
+          "*,post_tags(blog_id,tags(id,name,slug)),post_authors(blog_id,authors(id,name,image_url))"
+        )
         .eq("blog_id", blogId)
-        .single();
-
-      if (error) {
-        console.error(error);
-        throw error;
-      }
-
-      const { data: tagsData, error: tagsError } = await sb
-        .from("post_tags")
-        .select("*")
-        .eq("post_id", data.id);
-
-      if (tagsError) {
-        console.error(tagsError);
-        throw tagsError;
-      }
-
-      return {
-        data: {
-          ...data,
-          tags: tagsData,
-        },
-      };
+        .eq("slug", postSlug)
+        .eq("deleted", false)
+        .eq("post_tags.blog_id", blogId)
+        .eq("post_authors.blog_id", blogId)
+        .eq("post_tags.tags.blog_id", blogId)
+        .eq("post_authors.authors.blog_id", blogId)
+        .single()
+        .throwOnError();
+      if (!data) throw Error("Missing post");
+      const snapshot = data as typeof data & { revision?: number };
+      return snapshot;
     },
-    enabled: !!postSlug,
   });
 };
 
