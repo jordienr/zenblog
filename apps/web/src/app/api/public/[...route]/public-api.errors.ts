@@ -52,7 +52,7 @@ export function throwError(
   console.log(`🔴 ${errorItem.message}`);
   axiom.ingest(AXIOM_DATASETS.api, {
     error: errorItem.message,
-    request: ctx.req,
+    method: ctx.req.method,
     status: errorItem.status,
   });
   return ctx.json(

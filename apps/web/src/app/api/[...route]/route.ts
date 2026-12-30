@@ -4,7 +4,6 @@ import { z } from "zod";
 import { logger } from "hono/logger";
 import { prettyJSON } from "hono/pretty-json";
 import { handle } from "hono/vercel";
-import type { NextRequest } from "next/server";
 import { createClient } from "@/lib/server/supabase";
 import { axiom, AXIOM_DATASETS, getApiUsageForBlog } from "lib/axiom";
 import {
@@ -601,17 +600,7 @@ const app = new Hono()
 
 export type ManagementAPI = typeof app;
 
-class NextFetchEventLike {
-  constructor(readonly request: Request) {}
-  respondWith(_promise: Response | Promise<Response>) {}
-  passThroughOnException() {}
-  waitUntil(_promise: Promise<void>) {}
-}
-
-const honoHandler = handle(app);
-
-const routeHandler = (request: NextRequest) =>
-  honoHandler(request, new NextFetchEventLike(request) as any);
+const routeHandler = handle(app);
 
 export const OPTIONS = routeHandler;
 export const GET = routeHandler;

@@ -73,6 +73,7 @@ export default function BlogPosts() {
       const { data, error } = await supabase
         .from("posts")
         .delete()
+        .eq("blog_id", blogId)
         .eq("slug", postSlug);
 
       if (error) {

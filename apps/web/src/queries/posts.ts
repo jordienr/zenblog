@@ -42,7 +42,7 @@ export const usePostQuery = (postSlug: string, blogId: string) => {
   const sb = createSupabaseBrowserClient();
 
   return useQuery({
-    queryKey: ["post", postSlug],
+    queryKey: ["post", blogId, postSlug],
     queryFn: async () => {
       const { data, error } = await sb
         .from("posts")
@@ -73,7 +73,7 @@ export const usePostQuery = (postSlug: string, blogId: string) => {
         },
       };
     },
-    enabled: !!postSlug,
+    enabled: !!blogId && !!postSlug,
   });
 };
 

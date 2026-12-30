@@ -23,17 +23,26 @@ export default function SignIn() {
   const turnstileSiteKey = getTurnstileSiteKey();
   const turnstileEnabled = isTurnstileEnabled();
 
+  const resume = router.isReady && router.query.mcp === "1";
+  const finishing = useRef(false);
+  function finishSignIn() {
+    if (finishing.current) return;
+    finishing.current = true;
+    if (resume) window.location.replace("/api/mcp-auth/continue");
+    else void router.push("/blogs");
+  }
   useEffect(() => {
+    if (!router.isReady) return;
     if (user) {
-      router.push("/blogs");
+      finishSignIn();
       return;
     }
     supabase.auth.getSession().then((res) => {
       if (res.data.session?.user) {
-        router.push("/blogs");
+        finishSignIn();
       }
     });
-  }, [router, supabase, user]);
+  }, [router, router.isReady, resume, supabase, user]);
 
   async function onGoogleAuth() {
     setLoading(true);
@@ -41,7 +50,7 @@ export default function SignIn() {
     const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: {
-        redirectTo: getOAuthRedirectUrl("/sign-in"),
+        redirectTo: getOAuthRedirectUrl(resume ? "/sign-in?mcp=1" : "/sign-in"),
       },
     });
 
@@ -80,7 +89,7 @@ export default function SignIn() {
         throw error;
       }
 
-      await router.push("/blogs");
+      finishSignIn();
     } catch (error: any) {
       toast.error(error.message || "Error signing in");
       turnstileRef.current?.reset();

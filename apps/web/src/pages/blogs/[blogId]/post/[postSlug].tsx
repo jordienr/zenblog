@@ -81,8 +81,10 @@ export default function Post() {
             const { error } = await sb
               .from("posts")
               .update({ ...newData, meta: metadata })
-              .eq("slug", postSlug)
-              .select();
+              .eq("blog_id", blogId)
+              .eq("id", post.data.id)
+              .select("id")
+              .single();
 
             if (error) {
               throw error;

@@ -28,3 +28,11 @@ export const createClient = async () => {
     }
   );
 };
+
+// Public endpoints must not inherit a dashboard session or its owner-only RLS.
+export const createPublicClient = () =>
+  createServerClient<Database>(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    { cookies: { getAll: () => [], setAll: () => {} } }
+  );
