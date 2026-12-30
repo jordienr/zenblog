@@ -669,6 +669,9 @@ try {
     env.ZEN_OAUTH_STATE_KEY,
     env.ZEN_OAUTH_JWKS,
     env.ZEN_AGENT_HMAC,
+    env.ZEN_RPC_AGENT_KEY,
+    env.ZEN_RPC_CONTROL_KEY,
+    env.ZEN_RPC_ISSUER_KEY,
   ]);
   console.log("Production worker stdout/stderr canary checks passed");
 } finally {

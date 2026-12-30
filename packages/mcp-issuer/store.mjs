@@ -1,4 +1,4 @@
-import postgres from "postgres";
+import { bridge } from "./transport.mjs";
 import { errors } from "oidc-provider";
 import {
   createHmac,
@@ -7,23 +7,8 @@ import {
   randomBytes,
 } from "node:crypto";
 
-export function store(connection, key) {
-  const url = new URL(connection);
-  if (
-    !["postgres:", "postgresql:"].includes(url.protocol) ||
-    url.username.split(".")[0] !== "zen_issuer" ||
-    url.search
-  )
-    throw Error("Issuer database configuration");
-  const local = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-  const db = postgres(connection, {
-    ssl: local ? false : { rejectUnauthorized: true },
-    max: 2,
-    prepare: false,
-    idle_timeout: 10,
-    connect_timeout: 4,
-    onnotice: () => {},
-  });
+export function store(key) {
+  const call = (op, data) => bridge("issuer", op, data);
   const hash = (s) =>
     createHmac("sha256", key)
       .update("index:" + s)
@@ -47,19 +32,19 @@ export function store(connection, key) {
         cipher.final(),
         cipher.getAuthTag(),
       ]);
-      await db`select zen_oidc.save(${k},${encrypted},${
-        value.uid ? this.key(value.uid) : null
-      },${value.grantId ? hash("grant:" + value.grantId) : null},${Math.min(
-        86400,
-        ttl ?? 86400
-      )})`;
+      await call("save", {
+        key: k,
+        payload: encrypted.toString("base64"),
+        uid: value.uid ? this.key(value.uid) : null,
+        grant: value.grantId ? hash("grant:" + value.grantId) : null,
+        ttl: Math.min(86400, ttl ?? 86400),
+      });
     }
     async lookup(id, byUid) {
-      const [row] = await db`select * from zen_oidc.lookup(${this.key(
-        id
-      )},${byUid})`;
+      const row = await call("lookup", { key: this.key(id), byUid });
       if (!row) return;
-      const { k, payload, consumed } = row;
+      const { k, consumed } = row;
+      const payload = Buffer.from(row.payload, "base64");
       const cipher = createDecipheriv(
         "aes-256-gcm",
         aes,
@@ -83,17 +68,15 @@ export function store(connection, key) {
       return this.lookup(uid, true);
     }
     async consume(id) {
-      const [row] = await db`select zen_oidc.consume(${this.key(id)}) as ok`;
-      if (!row.ok) throw new errors.InvalidGrant("Invalid or consumed code");
+      if (!(await call("consume", { key: this.key(id) })))
+        throw new errors.InvalidGrant("Invalid or consumed code");
     }
     async destroy(id) {
-      await db`select zen_oidc.remove(${this.key(id)},false)`;
+      await call("remove", { key: this.key(id), byGrant: false });
     }
     async revokeByGrantId(id) {
-      await db`select zen_oidc.remove(${hash("grant:" + id)},true)`;
+      await call("remove", { key: hash("grant:" + id), byGrant: true });
     }
   }
-  const allow = async (bucket) =>
-    (await db`select zen_oidc.allow_request(${bucket}) as ok`)[0].ok;
-  return { Adapter, allow, close: () => db.end() };
+  return { Adapter, allow: (bucket) => call("allow", { bucket }) };
 }

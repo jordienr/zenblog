@@ -1,10 +1,9 @@
 -- Disable API + MCP and roll back the editor first. Preserve audit and revoked
 -- credentials for recovery. Never recreate permissions from the archived schema.
 begin;
-alter role zen_agent nologin;
+
 drop function zen_management.admit();
-revoke usage on schema zen_management from zen_agent,authenticated;
-revoke execute on function zen_management.run(text,text,uuid,text,jsonb,bigint,text) from zen_agent;
+revoke usage on schema zen_management from authenticated;
 drop function public.zen_credentials(text,jsonb);
 drop function zen_management.control(text,jsonb);
 drop function public.zen_editor_save(uuid,text,bigint,jsonb);
@@ -29,4 +28,7 @@ drop function zen_management.link_revision();
 drop function zen_management.bump_revision();
 alter table public.posts drop column revision;
 alter schema zen_management rename to zen_management_retired;
+delete from zen_transport.signers;
+drop function zen_transport.verify(text,text,text);
+alter schema zen_transport rename to zen_transport_retired;
 commit;

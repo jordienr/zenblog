@@ -22,7 +22,6 @@ const scopes = [
   "posts:write",
   "posts:trash",
   "posts:restore",
-  "media:upload",
 ];
 
 async function request(payload: unknown) {

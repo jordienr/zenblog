@@ -10,13 +10,31 @@ trap 'if [[ -n "${auth_pid:-}" ]]; then kill "$auth_pid" 2>/dev/null || true; fi
 export ZEN_LOCAL_DB=postgres://postgres@127.0.0.1:56491/postgres
 export PGRST_JWT_SECRET=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')
 export ZEN_AGENT_HMAC=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')
-export ZEN_AGENT_DB=postgres://zen_agent@127.0.0.1:56491/postgres
+unset ZEN_AGENT_DB ZEN_OAUTH_DB
+for channel in AGENT CONTROL ISSUER; do
+ export "ZEN_RPC_${channel}_KEY=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
+done
 export NEXT_PUBLIC_ZEN_AGENT_SETTINGS=1 ZEN_BLOG_CREATE_ENABLED=1 ZEN_TRASH_ENABLED=1 ZEN_CATALOG_ENABLED=1 R2_PUBLIC_DOMAIN=images.example.invalid ZEN_EDITOR_V1=1 ZEN_MANAGEMENT_ENABLED=1 ZEN_MCP_ENABLED=1 ZEN_PUBLISH_ENABLED=1
 node --input-type=module <<'EOF'
 import postgres from 'postgres'
 import {readFileSync,readdirSync} from 'node:fs'
 const db=postgres(process.env.ZEN_LOCAL_DB,{max:1,onnotice:()=>{}})
 await db.unsafe(readFileSync('scripts/management-fixture.sql','utf8'))
+await db.unsafe("create schema extensions; create extension pgcrypto with schema extensions")
+await db.unsafe(`
+ create role zen_acl_probe nologin noinherit;
+ create schema fixture_managed;
+ create function fixture_managed.inert() returns integer language sql security definer set search_path='' as 'select 1';
+ grant usage on schema fixture_managed to public;
+ grant execute on function fixture_managed.inert() to public;
+ revoke usage on schema fixture_managed from zen_acl_probe;
+ revoke execute on function fixture_managed.inert() from zen_acl_probe;
+`)
+async function acl(){
+ const [row]=await db`select has_schema_privilege('zen_acl_probe','fixture_managed','USAGE') as access, has_function_privilege('zen_acl_probe','fixture_managed.inert()','EXECUTE') as execute`
+ if(!row.access||!row.execute)throw Error("PUBLIC privilege fixture mismatch")
+}
+await acl()
 for (const f of readdirSync('supabase/migrations').filter(x=>x.endsWith('.sql')).sort()){
  if(f.endsWith('_management_v1.sql')&&process.env.ZEN_SCHEMA_CONTRACT){
   const {compareContract}=await import('./scripts/management-contract.mjs')
@@ -26,32 +44,36 @@ for (const f of readdirSync('supabase/migrations').filter(x=>x.endsWith('.sql'))
 }
 const check=readFileSync('supabase/checks/management_runtime.sql','utf8')
 await db.unsafe(check)
-for(const grant of ['grant select(title) on public.posts to public','grant execute on function public.zen_credentials(text,jsonb) to public','grant zen_agent to zen_issuer']){
+for(const grant of ['alter table zen_transport.signers disable row level security','grant select(secret) on zen_transport.signers to public','grant execute on function zen_management.run(text,text,uuid,text,jsonb,bigint,text) to public','grant usage on schema zen_oidc to anon']){
  let blocked=false
  try{await db.begin(async tx=>{await tx.unsafe(grant);await tx.unsafe(check)})}catch(e){if(e.code!=='P0001')throw e;blocked=true}
- if(!blocked)throw Error("Expected role audit failure")
+ if(!blocked)throw Error("Expected ACL audit failure")
 }
 await db.unsafe(check)
-await db.unsafe('alter role zen_agent login; alter role zen_issuer login')
-for(const role of ['zen_agent','zen_issuer']){
- const client=postgres('postgres://'+role+'@127.0.0.1:56491/postgres',{max:1})
- const [result]=await client`select current_user as actor,current_setting('statement_timeout') as statement,current_setting('lock_timeout') as lock,current_setting('idle_in_transaction_session_timeout') as idle,current_setting('search_path') as path`
- if(result.actor!==role||result.statement!=='6s'||result.lock!=='2s'||result.idle!=='8s'||result.path!=='pg_catalog')throw Error("Runtime role settings mismatch")
- await client.end()
+await acl()
+console.log("PUBLIC persists despite NOINHERIT and targeted REVOKE. Inert fixture never invoked. No runtime roles. Private ACL checks passed.")
+const scopes={
+ agent:"admit list_blogs get_blog update_blog create_blog list_posts get_post list_tags list_categories list_authors list_media create_tag update_tag create_category update_category create_author update_author create_draft update_draft set_draft_cover update_published publish_post unpublish_post trash_post restore_post list_trash",
+ issuer:"allow save lookup consume remove",control:"create rotate"
 }
-console.log("NOLOGIN role checks, PUBLIC and membership rejection, statement/lock/idle timeouts passed")
+for(const [channel,ops] of Object.entries(scopes)){
+ const key=Buffer.from(process.env['ZEN_RPC_'+channel.toUpperCase()+'_KEY'],'hex')
+ await db`insert into zen_transport.signers(channel,audience,secret,operations,expires_at) values(${channel},'http://127.0.0.1:56492',${key},${ops.split(" ")},now()+interval '1 hour')`
+}
 await db.end()
 EOF
 if [[ -n "${ZEN_GOTRUE:-}" ]]; then source scripts/management-gotrue.sh; fi
 # Simulate direct Vercel environment explicitly, only in these loopback fixtures.
 export VERCEL=1 VERCEL_ENV=preview ZEN_PILOT_VERIFIED=direct-preview ZEN_PILOT_IPS=127.0.0.1
+# Deliberately permissive in this isolated fixture to verify the RPC rejects tx overrides.
+export PGRST_DB_TX_END=commit-allow-override
 export PGRST_DB_URI=postgres://rest_login@127.0.0.1:56491/postgres PGRST_DB_ANON_ROLE=anon PGRST_SERVER_HOST=127.0.0.1 PGRST_SERVER_PORT=56492
 "$ZEN_POSTGREST" >"$lab/rest.log" 2>&1 &
 rest_pid=$!
 for i in {1..100}; do if curl -sS http://127.0.0.1:56492/ >/dev/null 2>&1; then break; fi; sleep 0.1; done
 kill -0 "$rest_pid" || { tail "$lab/rest.log"; exit 1; }
 export ZEN_APP_ORIGIN=http://127.0.0.1:56493 NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:56494 NEXT_PUBLIC_SUPABASE_ANON_KEY=fixture
-export ZEN_OAUTH_DB=postgres://zen_issuer@127.0.0.1:56491/postgres
+
 if [[ "${ZEN_TEST_LOGIN:-}" = 1 ]]; then
   export ZEN_OAUTH_ENABLED=1
   export ZEN_OAUTH_STATE_KEY=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')

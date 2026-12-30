@@ -1,3 +1,4 @@
+import { signOperation } from "./transport.mjs";
 import { Provider, errors } from "oidc-provider";
 import { createServerClient, parseCookieHeader } from "@supabase/ssr";
 
@@ -60,10 +61,7 @@ export function issuerFor(issuer) {
   const jwks = JSON.parse(process.env.ZEN_OAUTH_JWKS ?? "{}");
   if (!/^[a-f0-9]{64}$/.test(stateKey ?? "") || !jwks?.keys?.length)
     throw Error("Issuer configuration");
-  const { Adapter, allow } = store(
-    process.env.ZEN_OAUTH_DB,
-    Buffer.from(stateKey, "hex")
-  );
+  const { Adapter, allow } = store(Buffer.from(stateKey, "hex"));
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL,
     anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   const secure = issuer.startsWith("https:");
@@ -391,12 +389,15 @@ export function issuerFor(issuer) {
       const digest = bytes();
       const { error: denied } = await sb.rpc("zen_credentials", {
         action: "create",
-        payload: {
-          name: "MCP OAuth " + params.client_id.slice(0, 8),
-          digest,
-          expiresAt: new Date(Date.now() + 900000).toISOString(),
-          grants: chosen.map((blogId) => ({ blogId, scopes })),
-        },
+        payload: signOperation("control", "create", {
+          actor: user.id,
+          payload: {
+            name: "MCP OAuth " + params.client_id.slice(0, 8),
+            digest,
+            expiresAt: new Date(Date.now() + 900000).toISOString(),
+            grants: chosen.map((blogId) => ({ blogId, scopes })),
+          },
+        }),
       });
       if (denied) return deny();
       await approvals.upsert(

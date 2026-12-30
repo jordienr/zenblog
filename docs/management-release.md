@@ -22,10 +22,11 @@ blogs, twenty posts and a media record. Do not reset, seed or migrate it.
 
    - NEXT_PUBLIC_ZEN_AGENT_SETTINGS, ZEN_MANAGEMENT_ENABLED, ZEN_MCP_ENABLED
    - ZEN_OAUTH_ENABLED, ZEN_EDITOR_V1, ZEN_CATALOG_ENABLED, ZEN_TRASH_ENABLED
-   - ZEN_PUBLISH_ENABLED, ZEN_MEDIA_ENABLED, ZEN_BLOG_CREATE_ENABLED
+   - ZEN_PUBLISH_ENABLED, ZEN_BLOG_CREATE_ENABLED
 
-   Leave ZEN_PILOT_IPS, ZEN_PILOT_VERIFIED, ZEN_APP_ORIGIN, ZEN_AGENT_DB,
-   ZEN_AGENT_HMAC, ZEN_OAUTH_DB, ZEN_OAUTH_STATE_KEY and ZEN_OAUTH_JWKS absent.
+   Leave ZEN_PILOT_IPS, ZEN_PILOT_VERIFIED, ZEN_APP_ORIGIN, ZEN_AGENT_HMAC,
+   ZEN_RPC_AGENT_KEY, ZEN_RPC_CONTROL_KEY, ZEN_RPC_ISSUER_KEY,
+   ZEN_OAUTH_STATE_KEY and ZEN_OAUTH_JWKS absent.
    Never put a real secret in a CLI argument, shell trace, log or test fixture.
    The first application deployment works with no management migration installed.
 3. From the linked repo root verify `git rev-parse HEAD` and a clean
@@ -82,7 +83,8 @@ Review actual metadata, dependencies, table locks, role ownership and recovery
 before any separately authorized production DDL. Use the migration operator
 through a direct verified TLS connection. Supply PG* credentials via the
 operator's secure environment and confirm the exact database first. Neither
-migration provisions passwords or enrolls a pilot.
+migration provisions secrets or enrolls a pilot. Before running either, verify
+[the signed RPC prerequisites](management-bridge.md) from metadata.
 
 ```sh
 set -eu
@@ -92,16 +94,16 @@ psql -X -v ON_ERROR_STOP=1 -f supabase/migrations/20261230121000_mcp_issuer.sql
 psql -X -v ON_ERROR_STOP=1 -f supabase/checks/management_runtime.sql
 ```
 
-Keep both roles NOLOGIN. Check that pilot enrollment is empty and that neither
-private schema is exposed by PostgREST. The first migration activates revision
+There are no runtime SQL roles. Keep the pilot and signer sets empty.
+Check that no private schema is exposed by PostgREST. The first migration activates revision
 and cross-blog triggers even while endpoints are closed. Test normal owner
 edits and cascades with disposable accounts before proceeding. The second
-migration adds no public table triggers. The read-only catalog check rejects
-unexpected role membership, CREATE privileges, application relation grants
-including column-only access, exposed security definer functions and deviations
-from the private function allowlist. PUBLIC privileges apply to NOINHERIT
-roles too. If it fails, stop, audit grants and dependencies and request a
-targeted fix. Never revoke PUBLIC broadly or change existing RLS to force a pass.
+migration adds no public table triggers. The read-only check rejects previous
+runtime role names, nonempty enrollment, missing private RLS, unexpected
+table, column, schema or function grants for API roles, and insecure private
+definer search paths. Independently review the gateway configuration and
+the owner of each new object. If any check fails, stop. Never modify managed
+extensions, revoke global PUBLIC privileges or change existing RLS to pass.
 
 ## Later pilot only after a separate decision
 
@@ -136,20 +138,11 @@ targeted fix. Never revoke PUBLIC broadly or change existing RLS to force a pass
   rules. [WAF pricing](https://vercel.com/docs/vercel-firewall/vercel-waf/usage-and-pricing).
 - Follow the independent secret provisioning and staged scopes in
   [management-pilot.md](management-pilot.md). A restricted rehearsal must have
-  its own secrets. Never share production values with Preview. Grant LOGIN only
-  after each identity and password have been provisioned through the approved
-  secret manager. Check Supavisor transaction pooling on the supplied host,
-  database and port, with usernames zen_agent.<project-ref> and
-  zen_issuer.<project-ref>. URL-encode passwords and omit query parameters.
-  Both pools require verified TLS outside loopback and disable prepared
-  statements. Do not disable certificate validation. Use an approved CA trust
-  chain. Verify identity, pool reuse, SELECT/EXECUTE denials and role settings
-  with separate connections from every configured region. Require
-  `show lock_timeout` = 2s, `show statement_timeout` = 6s,
-  `show idle_in_transaction_session_timeout` = 8s and
-  `show search_path` = pg_catalog. Stop if the pool overrides them. Confirm
-  aggregate capacity across workers. See [Supabase connections](https://supabase.com/docs/guides/database/connecting-to-postgres)
-  and [timeouts](https://supabase.com/docs/guides/database/postgres/timeouts).
+  its own secrets. Never share production values with Preview.
+  Check authenticated and anonymous PostgREST calls from every target region
+  per [the bridge procedure](management-bridge.md). Check timeouts, redaction,
+  rate limits, TLS, proxy capacity and latency. The application holds no SQL
+  connections. See [Supabase timeouts](https://supabase.com/docs/guides/database/postgres/timeouts).
 - An aggregate pre-auth counter permits 600 admitted requests per 60 seconds
   across management, MCP, metadata, issuer and control. No caller-supplied
   keys, IPs or tokens are stored. The SQL update precedes auth and is shared by
@@ -172,8 +165,8 @@ Restore needed trashed items as drafts with the operator's approval before
 removing their restore path. Stop admission, remove pilot grants, revoke
 credentials and disable all switches. Rebuild the panel off. Shift traffic
 back to the recorded healthy deployment and restrict or retire older pilot
-aliases. Drain queued requests, tabs and database pools. Confirm NOLOGIN on
-both roles and terminate only their remaining sessions through the operator.
+aliases. Expire every transport signer in the private table. Drain queued
+requests and tabs. Confirm stale workers can no longer dispatch.
 Do not assume a code rollback invalidates the other deployment URLs.
 For SQL rollback after both migrations run the following on the confirmed
 target. If only the first transaction committed, run only its rollback.
@@ -183,6 +176,6 @@ psql -X -v ON_ERROR_STOP=1 -f supabase/rollback/mcp_issuer.sql
 psql -X -v ON_ERROR_STOP=1 -f supabase/rollback/management_v1.sql
 ```
 
-Verify archived schemas remain private, both roles remain disabled, owner saves
+Verify archived schemas remain private, signer keys are removed, owner saves
 and public reads still work and all pilot surfaces return 404. Preserve audit
 evidence. SQL rollback does not undo editorial changes or external uploads.

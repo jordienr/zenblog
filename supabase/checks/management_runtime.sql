@@ -1,38 +1,41 @@
--- Pre-activation gate. Run as migration operator with both roles still NOLOGIN.
--- Only reads PostgreSQL catalogs. Fail instead of changing shared PUBLIC grants.
+-- Preflight before provisioning. Only inspect ACLs, never call extension functions.
+-- This design does not create database roles, grant memberships or provide a DSN.
 do $check$
-declare actor name; ns name; expected text[]; actual text[];
+declare actor name;
 begin
- foreach actor in array array['zen_agent','zen_issuer'] loop
-   if not exists(select from pg_roles where rolname=actor and not
-     (rolsuper or rolcreaterole or rolcreatedb or rolcanlogin or rolreplication or rolbypassrls or rolinherit)
-     and rolconfig @> array['lock_timeout=2s','statement_timeout=6s','idle_in_transaction_session_timeout=8s','search_path=pg_catalog'])
-     or exists(select from pg_auth_members where member=actor::regrole or roleid=actor::regrole)
-     or has_database_privilege(actor,current_database(),'CREATE')
-     or exists(select from pg_namespace n where n.nspname !~ '^pg_' and has_schema_privilege(actor,n.oid,'CREATE'))
-     then raise exception 'Unexpected role settings, membership or DDL privileges for %',actor; end if;
+ if exists(select from pg_roles where rolname in ('zen_agent','zen_issuer')) then
+   raise exception 'Previous runtime roles found. Stop and review the unshipped migration history';
+ end if;
+ if exists(select from zen_transport.signers) then raise exception 'Expected empty signer set before provisioning'; end if;
+ if exists(select from zen_management.pilot) then raise exception 'Expected empty pilot'; end if;
+ if exists(select from pg_class c join pg_namespace n on n.oid=c.relnamespace
+     where n.nspname in ('zen_transport','zen_management','zen_oidc') and c.relkind in ('r','p')
+       and not c.relrowsecurity) then raise exception 'Missing private RLS'; end if;
+ foreach actor in array array['anon','authenticated','service_role'] loop
    if exists(select from pg_class c join pg_namespace n on n.oid=c.relnamespace
-     where n.nspname in ('public','auth','storage','zen_management','zen_oidc')
-       and has_schema_privilege(actor,n.oid,'USAGE')
-       and ((c.relkind in ('r','p','f','v','m') and
+     where n.nspname in ('zen_transport','zen_management','zen_oidc')
+       and c.relkind in ('r','p','f','v','m') and
           (has_table_privilege(actor,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
             or has_any_column_privilege(actor,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
-         or (c.relkind='S' and has_sequence_privilege(actor,c.oid,'USAGE,SELECT,UPDATE'))))
-     then raise exception 'Unexpected table, column or sequence privileges for %',actor; end if;
+     then raise exception 'Unexpected private relation grant for %',actor; end if;
+   if exists(select from pg_namespace n where n.nspname in ('zen_transport','zen_management','zen_oidc')
+     and (has_schema_privilege(actor,n.oid,'CREATE') or
+       has_schema_privilege(actor,n.oid,'USAGE') is distinct from
+        ((actor='anon' and n.nspname='zen_transport') or (actor='authenticated' and n.nspname='zen_management'))))
+     then raise exception 'Unexpected private schema grants for %',actor; end if;
    if exists(select from pg_proc p join pg_namespace n on n.oid=p.pronamespace
-     where n.nspname not in ('pg_catalog','information_schema','zen_management','zen_oidc')
-     and (p.prosecdef or p.proname in ('zen_editor_save','zen_credentials'))
-     and has_schema_privilege(actor,n.oid,'USAGE') and has_function_privilege(actor,p.oid,'EXECUTE'))
-     then raise exception 'External definer or owner RPC accessible by %, review PUBLIC grants',actor; end if;
-   ns:=case actor when 'zen_agent' then 'zen_management' else 'zen_oidc' end;
-   if not has_schema_privilege(actor,ns,'USAGE') or has_schema_privilege(actor,
-     case actor when 'zen_agent' then 'zen_oidc' else 'zen_management' end,'USAGE')
-     then raise exception 'Unexpected private schema access for %',actor; end if;
-   expected:=case actor when 'zen_agent' then array['admit','run','run_oauth']
-     else array['allow_request','consume','lookup','remove','save'] end;
-   select array_agg(p.proname::text order by p.proname) into actual from pg_proc p
-     join pg_namespace n on n.oid=p.pronamespace
-     where n.nspname=ns and has_function_privilege(actor,p.oid,'EXECUTE');
-   if actual is distinct from expected then raise exception 'Unexpected private function grants for %',actor; end if;
+     where (n.nspname in ('zen_transport','zen_management','zen_oidc')
+       or (n.nspname='public' and p.proname in ('zen_bridge','zen_credentials','zen_editor_save')))
+     and has_function_privilege(actor,p.oid,'EXECUTE') is distinct from
+      ((actor='anon' and p.oid in ('public.zen_bridge(text,text,text)'::regprocedure,'zen_transport.dispatch(text,text,text)'::regprocedure))
+       or (actor='authenticated' and p.oid in ('public.zen_credentials(text,jsonb)'::regprocedure,'public.zen_editor_save(uuid,text,bigint,jsonb)'::regprocedure,
+         'zen_management.control(text,jsonb)'::regprocedure,'zen_management.check_links(uuid,jsonb)'::regprocedure,
+         'zen_management.replace_links(public.posts,jsonb)'::regprocedure))))
+     then raise exception 'Unexpected management functions for %',actor; end if;
  end loop;
+ if exists(select from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+    where n.nspname in ('zen_transport','zen_management','zen_oidc') and p.prosecdef and
+      not coalesce(p.proconfig @> array['search_path=""'],false)) then
+    raise exception 'Unfixed search path';
+ end if;
 end $check$;

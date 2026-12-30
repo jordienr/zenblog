@@ -1,3 +1,4 @@
+import { bridge, signOperation } from "../packages/mcp-issuer/transport.mjs";
 import { trustedPilot } from "@/lib/server/management/ingress";
 import { it, expect, vi, beforeAll, afterAll } from "vitest";
 import { createHmac, randomUUID } from "node:crypto";
@@ -60,7 +61,8 @@ vi.mock("@/lib/server/supabase", async () => {
 });
 if (
   process.env.ZEN_LOCAL_DB !== "postgres://postgres@127.0.0.1:56491/postgres" ||
-  process.env.ZEN_AGENT_DB !== "postgres://zen_agent@127.0.0.1:56491/postgres"
+  process.env.ZEN_AGENT_DB ||
+  process.env.ZEN_OAUTH_DB
 )
   throw Error("Use scripts/management-test.sh only");
 const sql = postgres(process.env.ZEN_LOCAL_DB);
@@ -233,14 +235,106 @@ it("denies direct PostgREST access, including agent tokens and OAuth JWTs", asyn
     });
     expect(res.status).toBeGreaterThanOrEqual(400);
   }
-  const db = postgres(process.env.ZEN_AGENT_DB!);
-  await expect(
-    db.unsafe("select * from zen_management.credentials")
-  ).rejects.toMatchObject({ code: "42501" });
-  await expect(db.unsafe("select * from public.posts")).rejects.toMatchObject({
-    code: "42501",
+  expect(
+    await sql`select rolname from pg_roles where rolname in ('zen_agent','zen_issuer')`
+  ).toHaveLength(0);
+});
+
+it("rejects tx overrides even when the PostgREST fixture permits rollback", async () => {
+  const rpc = async (name: string, body: unknown, owner = false) =>
+    fetch(restURL + "/rpc/" + name, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Prefer: "tx=rollback",
+        ...(owner ? { Authorization: "Bearer " + jwt(a) } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+  const baseline = await rpc("zen_credentials", { action: "pilot" }, true);
+  expect(baseline.status).toBe(200);
+  expect(baseline.headers.get("preference-applied")).toContain("tx=rollback");
+  const envelope = signOperation("agent", "list_blogs", {
+    digest: digest(token),
+    args: {},
   });
-  await db.end();
+  expect((await rpc("zen_bridge", envelope)).status).toBe(401);
+  const control = signOperation("control", "create", {
+    actor: a,
+    payload: { ...options("private"), digest: digest(randomUUID()) },
+  });
+  expect(
+    (await rpc("zen_credentials", { action: "create", payload: control }, true))
+      .status
+  ).toBe(403);
+});
+it("requires signed operation, channel, audience, digest and deadline, and rejects concurrent replays", async () => {
+  const send = async (body: object, credential?: string) => {
+    const res = await fetch(restURL + "/rpc/zen_bridge", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(credential ? { Authorization: "Bearer " + credential } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    return res.status;
+  };
+  const sign = () =>
+    signOperation("agent", "list_blogs", { digest: digest(token), args: {} });
+  const envelope = sign();
+  const doc = JSON.parse(envelope.message);
+  const resign = (changes: object) => {
+    const message = JSON.stringify({ ...doc, ...changes });
+    const proof = createHmac(
+      "sha256",
+      Buffer.from(process.env.ZEN_RPC_AGENT_KEY!, "hex")
+    )
+      .update("zen-rpc-v1.agent." + message)
+      .digest("hex");
+    return { ...envelope, message, proof };
+  };
+  for (const invalid of [
+    { ...envelope, proof: null },
+    { ...envelope, proof: "0".repeat(64) },
+    { ...envelope, kind: "issuer" },
+    { ...envelope, message: JSON.stringify({ ...doc, op: "create_blog" }) },
+    {
+      ...envelope,
+      message: JSON.stringify({ ...doc, data: { digest: digest(limited) } }),
+    },
+    {
+      ...envelope,
+      message: JSON.stringify({ ...doc, data: { ...doc.data, blogId: b1 } }),
+    },
+    resign({ aud: "https://wrong.invalid" }),
+    resign({ exp: Math.floor(Date.now() / 1000) - 1 }),
+    resign({ exp: doc.exp + 60 }),
+    signOperation("issuer", "list_blogs", doc.data),
+    signOperation("agent", "save", {}),
+    signOperation("control", "create", {}),
+  ])
+    expect(await send(invalid)).toBeGreaterThanOrEqual(400);
+  for (const credential of [jwt(a), token])
+    expect(await send(envelope, credential)).toBeGreaterThanOrEqual(400);
+  const statuses = await Promise.all(
+    Array.from({ length: 10 }, () => send(envelope))
+  );
+  expect(statuses.filter((x) => x === 200)).toHaveLength(1);
+  expect(statuses.filter((x) => x === 401 || x === 403)).toHaveLength(9);
+  expect(
+    await sql`select 1 from zen_transport.used where nonce=${doc.nonce}`
+  ).toHaveLength(1);
+  const [{ operations, expires_at }] =
+    await sql`select operations,expires_at from zen_transport.signers where channel='agent'`;
+  try {
+    await sql`update zen_transport.signers set operations=array['admit'] where channel='agent'`;
+    expect(await send(sign())).toBeGreaterThanOrEqual(400);
+    await sql`update zen_transport.signers set operations=${operations},expires_at=now() where channel='agent'`;
+    expect(await send(sign())).toBeGreaterThanOrEqual(400);
+  } finally {
+    await sql`update zen_transport.signers set operations=${operations},expires_at=${expires_at} where channel='agent'`;
+  }
 });
 it("validates content and rejects scope and link injection", async () => {
   for (const bad of [
@@ -536,7 +630,7 @@ it("verifies revocation, ownership and publication after lock waits", async () =
     for (let i = 0; i < 100; i++) {
       if (
         (
-          await sql`select 1 from pg_stat_activity where usename='zen_agent' and wait_event_type='Lock'`
+          await sql`select 1 from pg_stat_activity where usename='rest_login' and wait_event_type='Lock'`
         ).length
       )
         return;
@@ -1138,11 +1232,9 @@ it("only attaches existing, owned, confirmed media with an explicit grant to a d
   expect((await cover(null, manager, q.revision + 1)).status).toBe(403);
 });
 it("retains active receipts, disallows pruning by the app role and limits operator cleanup", async () => {
-  const app = postgres(process.env.ZEN_AGENT_DB!);
-  await expect(
-    app.unsafe("select zen_management.prune(interval '30 days')")
-  ).rejects.toMatchObject({ code: "42501" });
-  await app.end();
+  expect(
+    await sql`select rolname from pg_roles where rolname in ('anon','authenticated','service_role') and has_function_privilege(rolname,'zen_management.prune(interval)','execute')`
+  ).toHaveLength(0);
   const key = await issue("receipt-retention");
   await call(root, "POST", { ...draft, slug: "prune" }, key);
   const [{ id }] =
@@ -1381,9 +1473,45 @@ it("enforces owner allowlist, direct control quotas, and current blog ownership"
     ...options("bounded"),
     grants: [{ blogId: id, scopes: ["blog:read"] }],
   };
+  const request = () => ({ ...payload, digest: digest(randomUUID()) });
+  expect((await rpc(owner, "create", request())).status).toBe(403);
+  expect((await rpc(owner, "rotate", request())).status).toBe(403);
+  expect(
+    (
+      await rpc(
+        owner,
+        "create",
+        signOperation("control", "create", { actor: a, payload: request() })
+      )
+    ).status
+  ).toBe(403);
+  expect(
+    (
+      await rpc(
+        owner,
+        "create",
+        signOperation("control", "rotate", { actor: owner, payload: request() })
+      )
+    ).status
+  ).toBe(403);
   const create = () =>
-    rpc(owner, "create", { ...payload, digest: digest(randomUUID()) });
-  const issued = await Promise.all(Array.from({ length: 34 }, create));
+    rpc(
+      owner,
+      "create",
+      signOperation("control", "create", { actor: owner, payload: request() })
+    );
+  const first = signOperation("control", "create", {
+    actor: owner,
+    payload: request(),
+  });
+  const replays = await Promise.all(
+    Array.from({ length: 4 }, () => rpc(owner, "create", first))
+  );
+  expect(replays.filter((r) => r.status === 403)).toHaveLength(3);
+  const issued = [
+    ...replays,
+    ...(await Promise.all(Array.from({ length: 33 }, create))),
+  ];
   expect(issued.filter((r) => r.status === 200)).toHaveLength(32);
   expect(issued.filter((r) => r.status === 429)).toHaveLength(2);
   const rows = await (await rpc(owner)).json();
@@ -1573,106 +1701,23 @@ it("separates account creation from blog admin, tracks Pro statuses and never au
   }
 });
 
-it("uses metered media reservations, real S3 PUT and HEAD against an isolated emulator", async () => {
-  const objects = new Map<string, { mime: string; body: Buffer }>();
-  let puts = 0;
-  let fail = false;
-  const emulator = createServer(async (req, res) => {
-    if (req.method === "PUT") {
-      puts++;
-      if (fail) {
-        res.writeHead(400);
-        return res.end();
-      }
-      const chunks = [];
-      for await (const c of req) chunks.push(c);
-      objects.set(req.url!.split("?")[0], {
-        body: Buffer.concat(chunks),
-        mime: req.headers["content-type"]!,
-      });
-      res.writeHead(200);
-      return res.end();
-    }
-    const row = objects.get(req.url!.split("?")[0]);
-    if (!row) {
-      res.writeHead(404);
-      return res.end();
-    }
-    res.writeHead(200, {
-      "Content-Type": row.mime,
-      "Content-Length": row.body.length,
-    });
-    res.end();
-  });
-  await new Promise<void>((r) => emulator.listen(56497, "127.0.0.1", r));
-  for (const [key, value] of Object.entries({
-    ZEN_TEST_R2: "1",
-    ZEN_MEDIA_ENABLED: "1",
-    R2_IMAGES_BUCKET_NAME: "test-only",
-    R2_ACCOUNT_ID: "test",
-    R2_ACCESS_KEY_ID: "fake-id",
-    R2_SECRET_ACCESS_KEY: "fake-secret",
-  }))
-    vi.stubEnv(key, value);
+it("keeps agent uploads closed even with the old flag", async () => {
+  vi.stubEnv("ZEN_MEDIA_ENABLED", "1");
   try {
-    const key = await issue("uploader", ["blog:read", "media:upload"]);
-    const path = "/blogs/" + a1 + "/media";
-    const sharp = (await import("sharp")).default;
-    const base64 = (
-      await sharp({
-        create: { width: 8, height: 8, channels: 3, background: "#e2bea2" },
-      })
-        .png()
-        .toBuffer()
-    ).toString("base64");
-    const body = { mime: "image/png", base64 };
-    expect((await call(path, "POST", body, token)).status).toBe(403);
+    expect((await call("/blogs/" + a1 + "/media", "POST", {})).status).toBe(
+      404
+    );
     expect(
-      (await call("/blogs/" + b1 + "/media", "POST", body, key)).status
-    ).toBe(404);
-    for (const bad of [
-      { ...body, mime: "image/webp" },
-      { ...body, url: "http://127.0.0.1" },
-      { ...body, base64: Buffer.from("<svg/>").toString("base64") },
-    ]) {
-      expect((await call(path, "POST", bad, key)).status).toBe(422);
-    }
-    const id = randomUUID();
-    const send = (req = id) => call(path, "POST", body, key, undefined, req);
-    const results = await Promise.all([send(), send()]);
-    expect(results.map((r) => r.status)).toEqual([201, 201]);
-    const first = await results[0].json();
-    expect(await results[1].json()).toEqual(first);
-    expect(puts).toBe(1);
-    expect(JSON.stringify(first)).not.toContain("test-only");
-    const [image] =
-      await sql`select * from blog_images where id=${first.data.id} and blog_id=${a1}`;
-    expect(image.upload_status).toBe("uploaded");
-    expect(image.file_url).toBe(
-      "https://images.example.invalid/" + image.file_name
-    );
-    expect(Number(image.size_in_bytes)).toBe(
-      [...objects.values()][0].body.length
-    );
-    fail = true;
-    const retry = randomUUID();
-    expect((await send(retry)).status).toBe(503);
-    fail = false;
-    expect((await send(retry)).status).toBe(201);
-    const [full] =
-      await sql`insert into blog_images(blog_id,file_name,size_in_bytes) values(${a2},'full.png',800000000) returning id`;
-    try {
-      expect((await send(randomUUID())).status).toBe(413);
-      expect(puts).toBe(3);
-    } finally {
-      await sql`delete from blog_images where id=${full.id}`;
-    }
+      (await (await call("/openapi.json")).json()).paths[
+        "/blogs/{blogId}/media"
+      ]?.post
+    ).toBeUndefined();
+    for (const op of ["create_media", "reserve_image", "confirm_image"])
+      await expect(bridge("agent", op, {})).rejects.toThrow("RPC unavailable");
   } finally {
-    emulator.closeAllConnections();
-    emulator.close();
     vi.unstubAllEnvs();
   }
-}, 20000);
+});
 it("rechecks expiry after waiting on the owner row, and enforces account limits across tokens", async () => {
   const key = await issue("wait-for-expiry");
   await sql`update zen_management.pilot set agent_calls=600,agent_window=now() where owner_id=${a}`;
@@ -1698,7 +1743,7 @@ it("rechecks expiry after waiting on the owner row, and enforces account limits 
     for (let i = 0; i < 30 && !waiting; i++) {
       waiting =
         (
-          await tx`select 1 from pg_stat_activity where usename='zen_agent' and wait_event_type='Lock'`
+          await tx`select 1 from pg_stat_activity where usename='rest_login' and wait_event_type='Lock'`
         ).length > 0;
       await new Promise((r) => setTimeout(r, 10));
     }
@@ -1743,70 +1788,50 @@ it("includes author and tag details in the ETag and refuses injected profile fie
     expect((await patch({ name: "Stale" })).status).toBe(412);
   }
 });
-it("isolates the encrypted issuer role from dashboard, agent, editor and PostgREST", async () => {
-  expect(process.env.ZEN_OAUTH_DB).toBe(
-    "postgres://zen_issuer@127.0.0.1:56491/postgres"
-  );
-  const db = postgres(process.env.ZEN_OAUTH_DB!);
-  try {
-    for (const statement of [
-      "select * from zen_oidc.state",
-      "select * from public.posts",
-      "select * from public.blogs",
-      "select * from zen_management.credentials",
-      "select public.zen_credentials('list')",
-      "select public.zen_editor_save(null,null,null,'{}')",
-      "select zen_oidc.prune()",
-    ]) {
-      await expect(db.unsafe(statement)).rejects.toMatchObject({
-        code: "42501",
-      });
-    }
-    const roles =
-      await sql`select rolname from pg_roles where rolname in ('authenticated','anon','service_role','zen_agent') and has_schema_privilege(rolname,'zen_oidc','usage')`;
-    expect(roles).toHaveLength(0);
+it("isolates signer keys, nonce history and encrypted state from PostgREST", async () => {
+  for (const [profile, table] of [
+    ["zen_oidc", "state"],
+    ["zen_transport", "signers"],
+    ["zen_transport", "used"],
+    ["zen_management", "credentials"],
+  ]) {
     for (const key of ["", jwt(a), token]) {
-      const res = await fetch(restURL + "/state", {
+      const res = await fetch(restURL + "/" + table, {
         headers: {
-          "Accept-Profile": "zen_oidc",
+          "Accept-Profile": profile,
           ...(key ? { Authorization: "Bearer " + key } : {}),
         },
       });
       expect(res.status).toBeGreaterThanOrEqual(400);
     }
-  } finally {
-    await db.end();
   }
 });
 it("atomically consumes issuer records, bounds state and prunes expired ciphertext", async () => {
-  const db = postgres(process.env.ZEN_OAUTH_DB!);
-  const k = "a".repeat(64),
-    v = Buffer.alloc(32);
-  try {
-    await expect(
-      db`select zen_oidc.save(${k},${v},null,null,86401)`
-    ).rejects.toMatchObject({ code: "22023" });
-    await expect(
-      db`select zen_oidc.save(${k},${Buffer.alloc(65537)},null,null,60)`
-    ).rejects.toMatchObject({ code: "23514" });
-    await db`select zen_oidc.save(${k},${v},null,null,60)`;
-    const results = await Promise.all(
-      Array.from({ length: 8 }, () => db`select zen_oidc.consume(${k}) as ok`)
-    );
-    expect(results.filter((r) => r[0].ok)).toHaveLength(1);
-    await expect(
-      db`select zen_oidc.save(${k},${v},null,null,60)`
-    ).rejects.toMatchObject({ code: "22023" });
-    await sql`update zen_oidc.state set expires=now() where k=${k}`;
-    expect(await db`select * from zen_oidc.lookup(${k},false)`).toHaveLength(0);
-    expect((await sql`select zen_oidc.prune() as n`)[0].n).toBe(1);
-    const quota =
-      await db`select zen_oidc.allow_request('registration') as ok from generate_series(1,20)`;
-    expect(quota.filter((r) => r.ok)).toHaveLength(15);
-    await sql`update zen_oidc.quota set started=now()-interval '2 minutes' where kind='registration'`;
-  } finally {
-    await db.end();
-  }
+  const key = "a".repeat(64);
+  const save = (ttl = 60, size = 32) =>
+    bridge("issuer", "save", {
+      key,
+      payload: Buffer.alloc(size).toString("base64"),
+      ttl,
+    });
+  await expect(save(86401)).rejects.toThrow("RPC rejected");
+  await expect(save(60, 65537)).rejects.toThrow("RPC rejected");
+  await save();
+  const results = await Promise.all(
+    Array.from({ length: 8 }, () => bridge("issuer", "consume", { key }))
+  );
+  expect(results.filter(Boolean)).toHaveLength(1);
+  await expect(save()).rejects.toThrow("RPC rejected");
+  await sql`update zen_oidc.state set expires=now() where k=${key}`;
+  expect(await bridge("issuer", "lookup", { key, byUid: false })).toBeNull();
+  expect((await sql`select zen_oidc.prune() as n`)[0].n).toBe(1);
+  const quota = await Promise.all(
+    Array.from({ length: 20 }, () =>
+      bridge("issuer", "allow", { bucket: "registration" })
+    )
+  );
+  expect(quota.filter(Boolean)).toHaveLength(15);
+  await sql`update zen_oidc.quota set started=now()-interval '2 minutes' where kind='registration'`;
 });
 it("fences expired and revoked OAuth grants even after internal bearer resolution", async () => {
   const credential = {
@@ -1823,7 +1848,7 @@ it("fences expired and revoked OAuth grants even after internal bearer resolutio
     for (let i = 0; i < 80; i++) {
       if (
         (
-          await tx`select 1 from pg_stat_activity where usename='zen_agent' and wait_event_type='Lock'`
+          await tx`select 1 from pg_stat_activity where usename='rest_login' and wait_event_type='Lock'`
         ).length
       )
         return;
@@ -1905,7 +1930,7 @@ it("requires verified direct Vercel ingress, exact addresses, canonical host and
 });
 it("preauthorization budget is shared across routes and unavailable to unauthenticated DB clients", async () => {
   const grant =
-    await sql`select rolname from pg_roles where rolname in ('anon','authenticated','zen_issuer','service_role') and has_function_privilege(rolname,'zen_management.admit()','execute')`;
+    await sql`select rolname from pg_roles where rolname in ('anon','authenticated','service_role') and has_function_privilege(rolname,'zen_management.admit()','execute')`;
   expect(grant).toHaveLength(0);
   await sql`update zen_management.ingress_budget set used=599,started=clock_timestamp()`;
   try {
@@ -1918,4 +1943,78 @@ it("preauthorization budget is shared across routes and unavailable to unauthent
   } finally {
     await sql`update zen_management.ingress_budget set used=0`;
   }
+});
+
+it("commits a signed write only once, reauthorizes retries and rolls back on proof expiry during a lock", async () => {
+  const key = await issue("proof-write");
+  const make = (slug: string) => ({
+    blogId: a1,
+    digest: digest(key),
+    idempotencyKey: randomUUID(),
+    args: {
+      title: "Bridge",
+      slug,
+      content: { type: "doc", content: [{ type: "paragraph" }] },
+      html: "<p></p>",
+    },
+  });
+  const write = make("proof-write");
+  const post = (body: object) =>
+    fetch(restURL + "/rpc/zen_bridge", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const envelope = signOperation("agent", "create_draft", write);
+  const attempts = await Promise.all(
+    Array.from({ length: 6 }, () => post(envelope))
+  );
+  expect(attempts.filter((r) => r.ok)).toHaveLength(1);
+  const receipt = (await attempts.find((r) => r.ok)!.json()).result;
+  expect(receipt.status).toBe(201);
+  expect(await bridge("agent", "create_draft", write)).toEqual(receipt);
+  const rows =
+    await sql`select id,published from posts where blog_id=${a1} and slug='proof-write'`;
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toEqual({ id: receipt.data.id, published: false });
+  const pending = await sql.begin(async (tx) => {
+    await tx`select 1 from blogs where id=${a1} for update`;
+    const short = signOperation("agent", "create_draft", make("expired-proof"));
+    // Leave 0.5–1.5 s until proof expiry, well below the 2 s lock timeout.
+    const exp = Math.floor((Date.now() + 500) / 1000) + 1;
+    const message = JSON.stringify({ ...JSON.parse(short.message), exp });
+    const proof = createHmac(
+      "sha256",
+      Buffer.from(process.env.ZEN_RPC_AGENT_KEY!, "hex")
+    )
+      .update("zen-rpc-v1.agent." + message)
+      .digest("hex");
+    const response = post({ ...short, message, proof });
+    let waiting = false;
+    for (let i = 0; i < 40; i++) {
+      if (
+        (
+          await tx`select 1 from pg_stat_activity where usename='rest_login' and wait_event_type='Lock'`
+        ).length
+      ) {
+        waiting = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(waiting).toBe(true);
+    await new Promise((resolve) =>
+      setTimeout(resolve, exp * 1000 - Date.now() + 25)
+    );
+    return { response };
+  });
+  const response = await pending.response;
+  expect(await response.json()).toEqual({ ok: false });
+  expect(
+    await sql`select 1 from posts where blog_id=${a1} and slug='expired-proof'`
+  ).toHaveLength(0);
+  await sql`update zen_management.credentials set revoked_at=now() where digest=${digest(
+    key
+  )}`;
+  expect(await bridge("agent", "create_draft", write)).toEqual({ status: 401 });
 });

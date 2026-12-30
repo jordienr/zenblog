@@ -12,7 +12,8 @@ export function oauthOrigin() {
     !origin ||
     !process.env.ZEN_OAUTH_JWKS ||
     !process.env.ZEN_OAUTH_STATE_KEY ||
-    !process.env.ZEN_OAUTH_DB
+    !process.env.ZEN_RPC_ISSUER_KEY ||
+    !process.env.ZEN_RPC_CONTROL_KEY
   )
     return;
   if (!URL.canParse(origin)) return;

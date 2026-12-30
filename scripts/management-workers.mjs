@@ -12,8 +12,8 @@ export async function workers() {
   const env = process.env;
   const origin = "https://127.0.0.1:56495";
   assert.equal(
-    env.ZEN_OAUTH_DB,
-    "postgres://zen_issuer@127.0.0.1:56491/postgres"
+    env.ZEN_LOCAL_DB,
+    "postgres://postgres@127.0.0.1:56491/postgres"
   );
   const ports = [56498, 56499];
   let index = 0,
@@ -134,13 +134,14 @@ export async function workers() {
       };
       for (const key of [
         "ZEN_AGENT_HMAC",
-        "ZEN_AGENT_DB",
+        "ZEN_RPC_AGENT_KEY",
+        "ZEN_RPC_CONTROL_KEY",
         "ZEN_MANAGEMENT_ENABLED",
         "ZEN_PUBLISH_ENABLED",
         "ZEN_MCP_ENABLED",
         "ZEN_OAUTH_ENABLED",
         "ZEN_OAUTH_STATE_KEY",
-        "ZEN_OAUTH_DB",
+        "ZEN_RPC_ISSUER_KEY",
         "ZEN_OAUTH_JWKS",
         "ZEN_EDITOR_V1",
         "NEXT_PUBLIC_SUPABASE_URL",

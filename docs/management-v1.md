@@ -12,7 +12,7 @@ required server-side ingress configuration, role checks and stop conditions.
 
 ## Verify from a clean checkout
 
-Use Node 24, npm 11, PostgreSQL 15.1 with initdb and pg_ctl, PostgREST 13 and curl.
+Use Node 24, npm 11, PostgreSQL 15.1 with initdb, pg_ctl and pgcrypto (OpenSSL), PostgREST 13 and curl.
 Run as an unprivileged user on an isolated workstation with ports 56491–56501
 free. The harness starts temporary services on loopback using synthetic identities,
 a trusted local PostgreSQL listener and one-time random secrets. Use a disposable,
@@ -106,7 +106,6 @@ Never send a PAT in a tool argument, URL or request body.
 | Authors | POST /blogs/{blogId}/authors, PATCH with /{resourceId} | create_author, update_author | blog:read, authors:write and posts:publish |
 | Draft cover | PATCH /blogs/{blogId}/posts/{postId}/cover | set_draft_cover | drafts:write and media:attach |
 | Create blog | POST /blogs | create_blog | Separate account boolean createBlogs, current Pro |
-| Upload image | POST /blogs/{blogId}/media | create_media | blog:read and media:upload |
 | Edit live article | PATCH /blogs/{blogId}/posts/{postId}/published | update_published | blog:read, posts:write and posts:publish |
 | Trash | POST /blogs/{blogId}/posts/{postId}/trash | trash_post | drafts:read and posts:trash, plus blog:read and posts:publish if live |
 | List trash | GET /blogs/{blogId}/trash | list_trash | drafts:read and posts:restore |
@@ -164,14 +163,9 @@ holds id and etag. Cross-blog associations block edits until reviewed.
 For post and cover edits use a quoted integer revision, numeric in MCP.
 Cover accepts a numeric mediaId or null to remove. Only uploaded files with
 a supported raster extension, content type and canonical public R2 URL qualify.
-Uploads take mime and base64, up to 180 KiB input, PNG/JPEG/WebP only.
-The server decodes and re-encodes at most 4,194,304 pixels, caps output at
-5 MiB and uses the existing reserve_media_upload function, object naming and
-R2 client. A committed pending reservation protects quota. A second transaction
-locks and reauthorizes through PUT, HEAD and settlement. A retry within 45
-minutes uses the same key and object. Failures can leave a billed pending
-reservation for the existing dashboard reconciler after one hour. Check R2 configuration, actual bucket and lost-confirmation reconciliation before
-opening this path. Tests use a local S3 HTTP emulator with fake keys. Post receipts include id, revision
+Agent uploads are unavailable. A stateless RPC cannot retain a database lock
+across the previous R2 PUT and HEAD sequence. Upload from the owner dashboard.
+Post receipts include id, revision
 and published. A replay
 returns that receipt only after live authorization and state checks. Re-read
 before the next edit. Changed payloads conflict with 409, stale revisions with
@@ -202,23 +196,19 @@ their receipts are gone. No scheduler or edge configuration is installed.
    with the full policy set. Resolve historical inconsistent relationships
    explicitly. No existing rows are cleaned by this migration.
 2. Apply supabase/migrations/20261230120000_management_v1.sql then
-   supabase/migrations/20261230121000_mcp_issuer.sql in isolated staging. Confirm zen_management is absent from PostgREST exposed schemas.
-   Private tables have RLS and no API grants. The two public RPCs are invokers.
+   supabase/migrations/20261230121000_mcp_issuer.sql in isolated staging. Check private schema isolation per the release checklist.
+   Private tables have RLS and no API grants. The three public RPCs are invokers.
    The editor RPC keeps the owner's existing browser authority. It must never
    be called with agent credentials. Limit elevated functions to private control, dispatch,
    admission and issuer operations with explicit grants. Regenerate Supabase types from the migrated
    project and replace the temporary RPC casts.
-3. Provision a password for the new NOLOGIN role zen_agent through a secret
-   manager and enable LOGIN for this role. It has schema usage and execution
-   of zen_management.admit, run and run_oauth. Provision zen_issuer independently. Check database defaults and inherited PUBLIC
-   privileges. Set ZEN_AGENT_DB to its server-only Postgres URI, without sslmode.
-   Non-loopback connections enforce certificate verification. Test the pooler,
-   TLS, connection caps and statement timeout. Set ZEN_AGENT_HMAC to 32 random
+3. Review [signed PostgREST operations](management-bridge.md) before provisioning.
+   The server receives no PostgreSQL logins. Set ZEN_AGENT_HMAC to 32 random
    bytes encoded as 64 lowercase hex characters. Replacing this global key
    invalidates all existing PATs. Rotate individual PATs through Account.
 4. Set ZEN_APP_ORIGIN to the canonical HTTPS origin without a trailing slash.
    The server checks browser origins. Keep ZEN_MANAGEMENT_ENABLED, ZEN_MCP_ENABLED,
-   ZEN_EDITOR_V1, ZEN_CATALOG_ENABLED, ZEN_MEDIA_ENABLED, ZEN_TRASH_ENABLED,
+   ZEN_EDITOR_V1, ZEN_CATALOG_ENABLED, ZEN_TRASH_ENABLED,
    ZEN_BLOG_CREATE_ENABLED, ZEN_OAUTH_ENABLED and ZEN_PUBLISH_ENABLED unset until
    each stage is approved. A value of 1
    enables each. NEXT_PUBLIC_ZEN_AGENT_SETTINGS=1 enables the account panel at
@@ -237,11 +227,10 @@ OAuth configuration and stop conditions.
 
 ## Rollback
 
-Inventory pending reservations and trashed articles. Restore any needed articles
+Inventory trashed articles. Restore any needed articles
 as drafts before removing access. Disable every switch including OAuth and hide the account panel. Drain old requests and reload versioned tabs before running
 supabase/rollback/mcp_issuer.sql then supabase/rollback/management_v1.sql. The legacy editor mode works without it.
-Revoke LOGIN and drain existing agent connections through the database operator.
+Expire all transport signers and verify that old deployments cannot dispatch.
 The SQL revokes entry points, removes the new triggers and revision column, and
-archives private state as zen_management_retired. It does not delete posts or
-reverse prior editorial actions. The disabled role and archived schema remain.
-Review both before reapplying. Never re-enable old PATs automatically.
+archives private state in three retired schemas. It does not delete posts or
+reverse prior editorial actions. Review the archives before reapplying. Never re-enable old PATs automatically.

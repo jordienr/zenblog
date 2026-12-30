@@ -10,11 +10,14 @@
     ".": {
       "types": "./index.d.mts",
       "default": "./issuer.mjs"
+    },
+    "./transport": {
+      "types": "./transport.d.mts",
+      "default": "./transport.mjs"
     }
   },
   "dependencies": {
     "@supabase/ssr": "^0.5.0",
-    "oidc-provider": "9.16.4",
-    "postgres": "3.4.8"
+    "oidc-provider": "9.16.4"
   }
 }

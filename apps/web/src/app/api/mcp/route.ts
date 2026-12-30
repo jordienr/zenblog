@@ -43,10 +43,6 @@ async function handle(req: Request) {
         ? !!access.createBlogs
         : name === "list_blogs" ||
           grants.some(({ scopes }) => {
-            if (name === "create_media")
-              return (
-                scopes.includes("blog:read") && scopes.includes("media:upload")
-              );
             if (name === "update_published")
               return ["blog:read", "posts:publish", "posts:write"].every((s) =>
                 scopes.includes(s)

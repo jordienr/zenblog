@@ -1,13 +1,7 @@
 -- The issuer can only operate on ciphertext via these private functions.
 begin;
-create role zen_issuer nologin noinherit nobypassrls;
-alter role zen_issuer set lock_timeout='2s';
-alter role zen_issuer set statement_timeout='6s';
-alter role zen_issuer set idle_in_transaction_session_timeout='8s';
-alter role zen_issuer set search_path=pg_catalog;
 create schema zen_oidc;
-revoke all on schema zen_oidc from public,anon,authenticated,service_role,zen_agent;
-grant usage on schema zen_oidc to zen_issuer;
+revoke all on schema zen_oidc from public,anon,authenticated,service_role;
 
 create table zen_oidc.state (
  k text primary key check(k ~ '^[a-f0-9]{64}$'),
@@ -28,7 +22,7 @@ create table zen_oidc.quota (
 insert into zen_oidc.quota(kind) values ('registration'),('token'),('authorization'),('consent'),('resolve'),('revocation');
 alter table zen_oidc.state enable row level security;
 alter table zen_oidc.quota enable row level security;
-revoke all on all tables in schema zen_oidc from public,anon,authenticated,service_role,zen_agent,zen_issuer;
+revoke all on all tables in schema zen_oidc from public,anon,authenticated,service_role;
 
 -- Aggregate pilot budgets do not rely on client-supplied forwarding headers.
 create function zen_oidc.allow_request(bucket text) returns boolean
@@ -96,9 +90,7 @@ begin
    delete from zen_oidc.state where k=key_hash;
  end if;
 end $$;
-revoke all on all functions in schema zen_oidc from public,anon,authenticated,service_role,zen_agent,zen_issuer;
-grant execute on function zen_oidc.allow_request(text),zen_oidc.save(text,bytea,text,text,int),
- zen_oidc.lookup(text,boolean),zen_oidc.consume(text),zen_oidc.remove(text,boolean) to zen_issuer;
+revoke all on all functions in schema zen_oidc from public,anon,authenticated,service_role;
 -- Recheck and lock the exact access-token row for the entire dispatch. An
 -- OAuth revocation, expiry or concurrent cleanup must also fence writes that
 -- already finished token resolution in another function instance.
@@ -115,6 +107,57 @@ begin
   end;
   return result;
 end $$;
-revoke all on function zen_management.run_oauth(text,text,text,uuid,text,jsonb,bigint,text) from public,anon,authenticated,service_role,zen_issuer;
-grant execute on function zen_management.run_oauth(text,text,text,uuid,text,jsonb,bigint,text) to zen_agent;
+revoke all on function zen_management.run_oauth(text,text,text,uuid,text,jsonb,bigint,text) from public,anon,authenticated,service_role;
+-- PostgREST exposes a scalar invoker shim. The definer has no dynamic SQL,
+-- no table-valued return, and no user-selectable schema or function name.
+create function zen_transport.dispatch(kind text, message text, proof text)
+returns jsonb language plpgsql security definer set search_path='' set lock_timeout='2s' as $$
+declare doc jsonb; d jsonb; op text; value jsonb; status int;
+begin
+ if current_setting('role',true) is distinct from 'anon' or kind not in ('agent','issuer')
+   or auth.uid() is not null then raise insufficient_privilege; end if;
+ doc:=zen_transport.verify(kind,message,proof);
+ d:=doc->'data'; op:=doc->>'op';
+ begin
+  if kind='agent' then
+    if op='admit' then value:=to_jsonb(zen_management.admit());
+    elsif op in ('list_blogs','get_blog','update_blog','create_blog','list_posts','get_post','list_tags','list_categories',
+      'list_authors','list_media','create_tag','update_tag','create_category','update_category','create_author','update_author',
+      'create_draft','update_draft','set_draft_cover','update_published','publish_post','unpublish_post','trash_post','restore_post','list_trash') then
+      if d?'accessKey' then
+        value:=zen_management.run_oauth(d->>'accessKey',d->>'digest',op,(d->>'blogId')::uuid,d->>'postId',d->'args',
+          (d->>'ifMatch')::bigint,d->>'idempotencyKey');
+      else
+        value:=zen_management.run(d->>'digest',op,(d->>'blogId')::uuid,d->>'postId',d->'args',
+          (d->>'ifMatch')::bigint,d->>'idempotencyKey');
+      end if;
+    else raise insufficient_privilege; end if;
+  elsif kind='issuer' then
+    case op
+     when 'allow' then value:=to_jsonb(zen_oidc.allow_request(d->>'bucket'));
+     when 'save' then perform zen_oidc.save(d->>'key',decode(d->>'payload','base64'),d->>'uid',d->>'grant',(d->>'ttl')::int);
+     when 'lookup' then
+       select jsonb_build_object('k',r.k,'payload',encode(r.payload,'base64'),'consumed',r.consumed) into value
+         from zen_oidc.lookup(d->>'key',(d->>'byUid')::boolean) r;
+     when 'consume' then value:=to_jsonb(zen_oidc.consume(d->>'key'));
+     when 'remove' then perform zen_oidc.remove(d->>'key',(d->>'byGrant')::boolean);
+     else raise insufficient_privilege;
+    end case;
+  end if;
+  if to_timestamp((doc->>'exp')::bigint)<=clock_timestamp() then raise insufficient_privilege; end if;
+ exception when others then
+   -- Roll back the action, retain the nonce, never send raw database errors.
+   return '{"ok":false}'::jsonb;
+ end;
+ return jsonb_build_object('ok',true,'result',value);
+end $$;
+revoke all on function zen_transport.dispatch(text,text,text) from public,anon,authenticated,service_role;
+grant usage on schema zen_transport to anon;
+grant execute on function zen_transport.dispatch(text,text,text) to anon;
+create function public.zen_bridge(kind text,message text,proof text)
+returns jsonb language sql security invoker set search_path='' as $$
+ select zen_transport.dispatch(kind,message,proof);
+$$;
+revoke all on function public.zen_bridge(text,text,text) from public,anon,authenticated,service_role;
+grant execute on function public.zen_bridge(text,text,text) to anon;
 commit;

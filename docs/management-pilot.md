@@ -32,13 +32,13 @@ exact host and an operator-supplied IP allowlist. Every flag defaults off.
    existing admin workflows before accepting this change. Historical rows
    are preserved. No general RLS policies are altered.
 4. Test drafts, then publication, reversible trash, media and blog creation in
-   separate windows. Keep uploads off until the object-store check below passes.
+   separate windows. Agent uploads are unavailable.
    Stop on any unexpected 2xx, cross-blog effect, stale save, leaked secret,
    paid-plan mismatch or missed quota. Disable switches, disable issuer access,
    revoke credentials, drain traffic and follow the SQL rollback instructions.
-   Restored drafts, uploaded objects and newly created blogs persist. Review
+   Restored drafts and newly created blogs persist. Review
    outstanding tombstones before removing the restore path. The rollback
-   archives the private schema and leaves the disabled role for review.
+   archives the private schemas after clearing the signer table.
 
 ## Quotas and edge controls
 
@@ -48,7 +48,7 @@ per grant. Each owner has 60 successful list/create/rotate requests per minute.
 A rejected transaction rolls back its counter. Revocation operates only once per
 credential. Successful control writes, agent operations and authenticated denials
 are audited without payloads. The runtime permits 600 database dispatches per
-owner and 120 per credential per minute, including preflights and media steps.
+owner and 120 per credential per minute, including preflights.
 These controls apply to RPC calls independently of the UI. Failed requests
 before credential identification need edge enforcement.
 
@@ -67,10 +67,8 @@ Before any external traffic, configure and test these proposed starting limits.
   database and telemetry logs. Disable session capture on Account and consent.
   Record only a route template, duration, outcome and random request ID.
   Validate by searching synthetic canaries in every destination.
-- Scope object access to an isolated bucket. Exercise PUT timeout, size/type
-  mismatch, reconciliation, retry after ambiguous completion and account transfer.
-  A network write cannot roll back with SQL. Check pending inventory and quota
-  before and after retries. No destructive storage operation is exposed.
+- Dashboard uploads remain separate. Management can attach an existing
+  confirmed cover from the same blog. No R2 write is dispatched by an agent.
 
 ## Integrated MCP authorization
 
@@ -96,26 +94,17 @@ and [Next API routes](https://nextjs.org/docs/pages/building-your-application/ro
 
 1. Start with an isolated empty pilot, all switches unset and no clients. Apply
    `20261230120000_management_v1.sql` followed by `20261230121000_mcp_issuer.sql`.
-   Both roles start NOLOGIN. Keep zen_management and zen_oidc outside exposed
-   schemas. Check effective inherited PUBLIC privileges, database ownership,
-   search paths, existing grants and schema-create privileges before enabling
-   LOGIN. Fail closed if either runtime identity can access public content,
-   control RPCs or unencrypted private records. No app role should be an admin
-   role or member of anon, authenticated, service_role or any owner role.
-2. For approved QA, use the operator's existing secret manager to set independent
-   login credentials, short statement and lock timeouts and connection limits.
-   Give zen_agent execute on admit, run and run_oauth. Give zen_issuer only schema
-   usage and execute on save, lookup, consume, remove and allow_request. The
-   issuer identity has no SQL access to the dashboard. Consent uses a validated
-   dashboard session with the existing public Supabase configuration and owner
-   RPC. Both private roles use parameterized, non-prepared connections suitable
-   for transaction pooling. Allow at most four agent and two issuer connections
-   per pool and check aggregate capacity across functions and workers.
-3. Inject server-only ZEN_AGENT_DB, ZEN_AGENT_HMAC and ZEN_APP_ORIGIN as described
-   in the main guide. For OAuth inject ZEN_OAUTH_DB with the zen_issuer pool URI
-   without query parameters, ZEN_OAUTH_STATE_KEY with 32 independent random bytes
+   Run the ACL checks in the release checklist. Confirm no private schema is
+   exposed, no pilot or signer exists and no SQL identity was added.
+2. Follow [the signed RPC procedure](management-bridge.md). Keep the three
+   signer keys independent from each other and from every application key.
+   Prepare only the agent and control keys for PAT. Use a separate database
+   and fresh secrets for any authorized isolated rehearsal.
+3. Inject server-only ZEN_AGENT_HMAC and ZEN_APP_ORIGIN as described in the
+   main guide. For OAuth also inject ZEN_RPC_ISSUER_KEY,
+   ZEN_OAUTH_STATE_KEY with 32 independent random bytes
    as lowercase hex and ZEN_OAUTH_JWKS with a private RSA signing JWKS JSON
-   document. Require verified database TLS. Never reuse a Supabase signing key,
+   document. Require verified HTTPS to Supabase. Never reuse a Supabase signing key,
    put values in build logs or grant preview access to production credentials. Use identical
    values across workers. Rotate by disabling OAuth, draining all deployments,
    invalidating approvals, replacing the keys and requiring fresh consent.
@@ -126,8 +115,8 @@ and [Next API routes](https://nextjs.org/docs/pages/building-your-application/ro
    after the log and edge checks below. Rehearse rollback before opening the
    independent higher-risk switches. Never use real customer content.
 5. Disable flags, remove pilot access and revoke credentials, drain workers
-   and pooled connections. Run `supabase/rollback/mcp_issuer.sql` **first** and
-   `supabase/rollback/management_v1.sql` second. Both roles return to NOLOGIN.
+   and expire transport signers. Run `supabase/rollback/mcp_issuer.sql` **first** and
+   `supabase/rollback/management_v1.sql` second.
    Keep the retired schemas restricted pending operator review. Never restore
    active grants from archived state.
 
@@ -170,5 +159,5 @@ and [Next API routes](https://nextjs.org/docs/pages/building-your-application/ro
   isolated Auth database, a synthetic account and no outgoing mail. Other
   fixture paths use simulated identities. Chromium passes the callback to
   Codex no-browser mode. This does not verify hosted Supabase
-  password or Google login, the deployment proxy, the live pooler, real object
+  password or Google login, the deployment proxy, the live API gateway, real object
   storage, third-party logging, other Codex versions or Grok Bot.

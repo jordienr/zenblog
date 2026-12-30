@@ -1,3 +1,4 @@
+import { signOperation } from "@zenblog/mcp-issuer/transport";
 import { protect, closed } from "@/lib/server/management/ingress";
 import { z } from "zod";
 import { createClient } from "@/lib/server/supabase";
@@ -25,7 +26,6 @@ const grant = z
           "posts:write",
           "posts:trash",
           "posts:restore",
-          "media:upload",
         ])
       )
       .min(1)
@@ -71,7 +71,12 @@ async function handle(req: Request) {
       "zen_credentials" as never,
       {
         action,
-        payload: token ? { ...payload, digest: digest(token) } : payload,
+        payload: token
+          ? signOperation("control", action, {
+              actor: user.id,
+              payload: { ...payload, digest: digest(token) },
+            })
+          : payload,
       } as never
     );
     if (error)

@@ -1,13 +1,75 @@
 -- Additive. Run before enabling the API. No production secrets are provisioned here.
 begin;
-create role zen_agent nologin noinherit nobypassrls;
-alter role zen_agent set lock_timeout='2s';
-alter role zen_agent set statement_timeout='6s';
-alter role zen_agent set idle_in_transaction_session_timeout='8s';
-alter role zen_agent set search_path=pg_catalog;
+-- Use the existing pgcrypto extension. Never change the extension or PUBLIC ACLs.
+do $$ begin
+ if not exists(select from pg_catalog.pg_extension where extname='pgcrypto' and extnamespace='extensions'::regnamespace)
+   or not exists (
+     select from pg_catalog.pg_depend d join pg_catalog.pg_extension e on d.refobjid=e.oid
+     where e.extname='pgcrypto' and d.deptype='e' and d.refclassid='pg_extension'::regclass
+       and d.classid='pg_proc'::regclass and d.objid=to_regprocedure('extensions.hmac(bytea,bytea,text)')) then
+   raise exception 'Expected pgcrypto in extensions';
+ end if;
+end $$;
+create schema zen_transport;
+revoke all on schema zen_transport from public,anon,authenticated,service_role;
+create table zen_transport.signers (
+ channel text primary key check(channel in ('agent','issuer','control')),
+ audience text not null check(length(audience) between 8 and 200),
+ secret bytea unique not null check(octet_length(secret)=32),
+ operations text[] not null check(cardinality(operations) between 1 and 48 and array_position(operations,null) is null),
+ expires_at timestamptz not null
+);
+create table zen_transport.used (
+ channel text not null,
+ nonce uuid not null,
+ expires_at timestamptz not null,
+ primary key(channel,nonce)
+);
+create index on zen_transport.used(expires_at);
+alter table zen_transport.signers enable row level security;
+alter table zen_transport.used enable row level security;
+revoke all on all tables in schema zen_transport from public,anon,authenticated,service_role;
+
+-- Authenticate the exact UTF-8 message before parsing it. Domain, signer,
+-- audience, operation and all inputs are covered. Never interpolate SQL.
+create function zen_transport.verify(kind text, message text, proof text)
+returns jsonb language plpgsql security invoker set search_path='' as $$
+declare signer zen_transport.signers; doc jsonb; expected bytea; deadline timestamptz;
+begin
+ -- Never honor a caller's attempt to roll back nonce consumption.
+ if current_setting('request.method',true) is distinct from 'POST'
+   or current_setting('request.headers',true) is null
+   or lower(coalesce(current_setting('request.headers',true)::jsonb->>'prefer','')) like '%tx%'
+   or kind is null or message is null or proof is null or proof !~ '^[0-9a-f]{64}$'
+   or octet_length(message)>1048576 then raise insufficient_privilege; end if;
+ select * into signer from zen_transport.signers where channel=kind;
+ if not found or signer.expires_at<=clock_timestamp() then raise insufficient_privilege; end if;
+ expected:=extensions.hmac(convert_to('zen-rpc-v1.'||kind||'.'||message,'UTF8'),signer.secret,'sha256');
+ -- Blind both MACs before bytea comparison.
+ if extensions.hmac(expected,signer.secret,'sha256')<>extensions.hmac(decode(proof,'hex'),signer.secret,'sha256')
+ then raise insufficient_privilege; end if;
+ -- Only valid MACs may take a row lock. Fence key rotation, revocation and
+ -- scope changes through the action. Never use the secret as a query parameter.
+ perform from zen_transport.signers s where s.channel=kind and s=signer for share;
+ if not found then raise insufficient_privilege; end if;
+ doc:=message::jsonb;
+ deadline:=to_timestamp((doc->>'exp')::bigint);
+ if doc->>'aud' is distinct from signer.audience or doc->>'nonce' is null
+   or doc->>'op' is null or not ((doc->>'op')=any(signer.operations))
+   or jsonb_typeof(doc->'data') is distinct from 'object'
+   or deadline is null or deadline<=clock_timestamp() or deadline>clock_timestamp()+interval '16 seconds'
+   or deadline>signer.expires_at then raise insufficient_privilege; end if;
+ delete from zen_transport.used where ctid in (
+   select ctid from zen_transport.used where expires_at<clock_timestamp()-interval '1 minute'
+   order by expires_at limit 32 for update skip locked);
+ insert into zen_transport.used values(kind,(doc->>'nonce')::uuid,deadline) on conflict do nothing;
+ if not found or deadline<=clock_timestamp() then raise insufficient_privilege; end if;
+ return doc;
+end $$;
+revoke all on function zen_transport.verify(text,text,text) from public,anon,authenticated,service_role;
+
 create schema zen_management;
 revoke all on schema zen_management from public, anon, authenticated, service_role;
-grant usage on schema zen_management to zen_agent;
 alter table public.posts add column revision bigint not null default 1;
 
 create function zen_management.bump_revision() returns trigger
@@ -94,7 +156,7 @@ create table zen_management.grants (
   scopes text[] not null,
   primary key (credential_id,blog_id),
   check (cardinality(scopes) between 1 and 12 and scopes <@
-    array['blog:read','drafts:read','drafts:write','posts:publish','taxonomy:write','authors:write','media:attach','blog:admin','posts:write','posts:trash','posts:restore','media:upload'])
+    array['blog:read','drafts:read','drafts:write','posts:publish','taxonomy:write','authors:write','media:attach','blog:admin','posts:write','posts:trash','posts:restore'])
 );
 create table zen_management.blog_receipts (
   credential_id uuid references zen_management.credentials on delete cascade,
@@ -158,18 +220,26 @@ begin
  where singleton and (used<600 or started<=t-interval '60 seconds');
  return found;
 end $$;
-revoke all on all tables in schema zen_management from public,anon,authenticated,service_role,zen_agent;
+revoke all on all tables in schema zen_management from public,anon,authenticated,service_role;
 
 -- Session-only control plane. The application generates the HMAC, never the browser.
 create function zen_management.control(action text, payload jsonb default '{}')
-returns jsonb language plpgsql security definer set search_path = '' as $$
+returns jsonb language plpgsql security definer set search_path = '' set lock_timeout='2s' as $$
 declare
   actor uuid := auth.uid();
+  signed_request jsonb;
   cid uuid;
   item jsonb;
   pilot_until timestamptz;
 begin
   if actor is null or auth.jwt()->>'client_id' is not null then raise insufficient_privilege; end if;
+  if action in ('create','rotate') then
+    if payload->>'kind' is distinct from 'control' then raise insufficient_privilege; end if;
+    signed_request:=zen_transport.verify('control',payload->>'message',payload->>'proof');
+    if signed_request->>'op' is distinct from action or signed_request->'data'->>'actor' is distinct from actor::text
+      then raise insufficient_privilege; end if;
+    payload:=signed_request->'data'->'payload';
+  end if;
   if action='pilot' then
     perform from zen_management.pilot where owner_id=actor and until_at>clock_timestamp() for share;
     return to_jsonb(found);
@@ -220,7 +290,7 @@ begin
     insert into zen_management.grants values(cid,(item->>'blogId')::uuid,
       array(select jsonb_array_elements_text(item->'scopes')));
   end loop;
-  if clock_timestamp()>=least(pilot_until,(payload->>'expiresAt')::timestamptz) then raise insufficient_privilege; end if;
+  if clock_timestamp()>=least(pilot_until,(payload->>'expiresAt')::timestamptz,to_timestamp((signed_request->>'exp')::bigint)) then raise insufficient_privilege; end if;
   insert into zen_management.audit(credential_id,operation,status) values(cid,action,200);
   return jsonb_build_object('id',cid);
 end $$;
@@ -303,7 +373,7 @@ grant execute on function public.zen_editor_save(uuid,text,bigint,jsonb) to auth
 create table zen_management.rendered (blog_id uuid references public.blogs on delete cascade,
   post_id text, revision bigint not null, checksum bytea not null, primary key(blog_id,post_id));
 alter table zen_management.rendered enable row level security;
-revoke all on zen_management.rendered from public,anon,authenticated,service_role,zen_agent;
+revoke all on zen_management.rendered from public,anon,authenticated,service_role;
 
 -- Catalog writes change publicly visible records even if a post is still a
 -- draft. Require both resource-specific and publication rights. No URL fields.
@@ -455,41 +525,6 @@ begin
   can_draft := 'drafts:read'=any(permissions);
   if op in ('get_blog','update_blog','create_category','update_category','create_tag','update_tag','create_author','update_author') then
     return zen_management.catalog(c.id,permissions,op,b,args,request_id);
-  end if;
-  if op in ('reserve_image','create_media','confirm_image') then
-    if not ('media:upload'=any(permissions) and can_read) then return '{"status":403}'; end if;
-    if request_id is null or request_id !~ '^[A-Za-z0-9_-]{8,100}$' or
-       args->>'mime' not in ('image/jpeg','image/png','image/webp')
-       or (args->>'bytes')::bigint not between 1 and 5242880
-       or args->>'file' !~ '^image-[a-f0-9-]+[.](jpeg|png|webp)$'
-       or args->>'host' !~ '^[A-Za-z0-9.-]+$' then return '{"status":422}'; end if;
-    fp:=sha256(convert_to((args-'file')::text,'UTF8'));
-    select * into prior from zen_management.receipts where credential_id=c.id and blog_id=b
-      and operation='create_media' and request_key=request_id for update;
-    if not found then
-      if op<>'reserve_image' then return '{"status":409}'; end if;
-      perform public.reserve_media_upload(c.owner_id,b,args->>'file',args->>'mime',(args->>'bytes')::bigint);
-      select jsonb_build_object('status',202,'data',jsonb_build_object('id',i.id::text,'file',i.file_name))
-        into strict result from public.blog_images i where i.blog_id=b and i.file_name=args->>'file';
-      insert into zen_management.receipts values(c.id,b,'create_media',request_id,fp,result);
-      return result;
-    end if;
-    if prior.fingerprint<>fp then return '{"status":409}'; end if;
-    perform 1 from public.blog_images where id=(prior.result->'data'->>'id')::bigint and blog_id=b
-       and file_name=prior.result->'data'->>'file' and content_type=args->>'mime'
-       and size_in_bytes=(args->>'bytes')::bigint and
-       ((upload_status='pending' and prior.result->>'status'='202' and created_at>clock_timestamp()-interval '45 minutes')
-          or (upload_status='uploaded' and prior.result->>'status'='201')) for update;
-    if not found then return '{"status":409}'; end if;
-    if op<>'confirm_image' or prior.result->>'status'='201' then return prior.result; end if;
-    update public.blog_images set upload_status='uploaded',
-      file_url='https://'||(args->>'host')||'/'||file_name
-      where id=(prior.result->'data'->>'id')::bigint and blog_id=b and upload_status='pending';
-    if not found then return '{"status":409}'; end if;
-    result:=jsonb_set(prior.result,'{status}','201');
-    update zen_management.receipts set result=jsonb_set(prior.result,'{status}','201')
-      where credential_id=c.id and blog_id=b and operation='create_media' and request_key=request_id;
-    return result;
   end if;
   if op='list_trash' then
     if not (can_draft and 'posts:restore'=any(permissions)) then return '{"status":403}'; end if;
@@ -689,12 +724,10 @@ begin
     values(c.id,op,b,coalesce(pid,result->'data'->>'id'),(result->>'status')::int);
   return result;
 end $$;
-revoke all on all functions in schema zen_management from public,anon,authenticated,service_role,zen_agent;
+revoke all on all functions in schema zen_management from public,anon,authenticated,service_role;
 -- Only these helpers are callable by the dashboard. The link helpers run with
 -- the owner's normal RLS and privileges. Never expose this schema to PostgREST.
 grant usage on schema zen_management to authenticated;
 grant execute on function zen_management.control(text,jsonb),
   zen_management.check_links(uuid,jsonb), zen_management.replace_links(public.posts,jsonb) to authenticated;
-grant execute on function zen_management.admit() to zen_agent;
-grant execute on function zen_management.run(text,text,uuid,text,jsonb,bigint,text) to zen_agent;
 commit;

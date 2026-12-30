@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
-import postgres from "postgres";
+import { bridge } from "@zenblog/mcp-issuer/transport";
 import { z } from "zod";
 import { renderDocument } from "./content";
 
@@ -69,24 +69,6 @@ const authorFields = reference.extend({
     .optional(),
 });
 export const operations = {
-  create_media: [
-    "POST",
-    "/blogs/{blogId}/media",
-    blog.extend({
-      idempotencyKey: requestKey,
-      body: z
-        .object({
-          mime: z.enum(["image/png", "image/jpeg", "image/webp"]),
-          base64: z
-            .string()
-            .min(4)
-            .max(245760)
-            .regex(/^[a-zA-Z0-9+/]+={0,2}$/),
-        })
-        .strict(),
-    }),
-    "Upload a small PNG, JPEG or WebP as base64. No URLs.",
-  ],
   create_blog: [
     "POST",
     "/blogs",
@@ -288,12 +270,6 @@ export const available = (op: Op) => {
   if (operations[op][0] === "GET") return true;
   if (process.env.ZEN_EDITOR_V1 !== "1") return false;
   if (op === "create_blog") return process.env.ZEN_BLOG_CREATE_ENABLED === "1";
-  if (op === "create_media")
-    return (
-      process.env.ZEN_MEDIA_ENABLED === "1" &&
-      /^[a-zA-Z0-9.-]+$/.test(mediaHost() ?? "") &&
-      !!process.env.R2_IMAGES_BUCKET_NAME
-    );
   if (op === "set_draft_cover")
     return (
       process.env.ZEN_CATALOG_ENABLED === "1" &&
@@ -326,31 +302,8 @@ export function authenticate(request: Request) {
   );
   return m ? digest(m[1]!) : null;
 }
-let pool: ReturnType<typeof postgres> | undefined;
-function database() {
-  const url = process.env.ZEN_AGENT_DB;
-  if (!url || new URL(url).username.split(".")[0] !== "zen_agent")
-    throw Error();
-  const local = ["127.0.0.1", "localhost", "[::1]"].includes(
-    new URL(url).hostname
-  );
-  if (
-    new URL(url).search ||
-    !["postgres:", "postgresql:"].includes(new URL(url).protocol)
-  )
-    throw Error();
-  return (pool ??= postgres(url, {
-    ssl: local ? false : { rejectUnauthorized: true },
-    max: 4,
-    prepare: false,
-    connect_timeout: 4,
-    idle_timeout: 15,
-    onnotice: () => {},
-  }));
-}
 export async function admitPilot() {
-  const [row] = await database()`select zen_management.admit() as allowed`;
-  return row?.allowed === true;
+  return (await bridge("agent", "admit", {})) === true;
 }
 export type Result = { createBlogs?: boolean; status: number; data?: unknown };
 export async function execute(
@@ -370,18 +323,6 @@ export async function execute(
         idempotencyKey?: string;
         body?: Record<string, unknown>;
       };
-    if (op === "create_media") {
-      if (typeof hash !== "string") return { status: 403 };
-      const { upload } = await import("./upload");
-      return upload(
-        database(),
-        hash,
-        blogId!,
-        idempotencyKey!,
-        body as { mime: string; base64: string },
-        mediaHost()!
-      );
-    }
     const args = body
       ? {
           ...body,
@@ -397,29 +338,19 @@ export async function execute(
       postId,
       ifMatch: typeof ifMatch === "number" ? ifMatch : undefined,
       idempotencyKey,
-      args: JSON.stringify(args),
+      args,
     };
   } catch {
     return { status: 422 };
   }
-  const { blogId, postId, ifMatch, idempotencyKey, args } = parsed;
-  const sql = database();
-  if (typeof hash !== "string") {
-    const [result] = await sql`select zen_management.run_oauth(${
-      hash.accessKey
-    },${hash.digest},${op},${blogId ?? null},${
-      postId ?? null
-    },${args}::text::jsonb,${ifMatch ?? null},${
-      idempotencyKey ?? null
-    }) as answer`;
-    return result!.answer as Result;
+  try {
+    return (await bridge("agent", op, {
+      ...parsed,
+      ...(typeof hash === "string" ? { digest: hash } : hash),
+    })) as Result;
+  } catch {
+    return { status: 503 };
   }
-  const [row] = await sql`select zen_management.run(${hash},${op},${
-    blogId ?? null
-  },${postId ?? null},${args}::text::jsonb,${ifMatch ?? null},${
-    idempotencyKey ?? null
-  }) as answer`;
-  return row!.answer as Result;
 }
 const codes: Record<number, string> = {
   400: "invalid_request",
